@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local};
 
@@ -12,6 +12,7 @@ use crate::commands::{Intent, Level, Op, Target, Volume};
 use crate::desktop::{Desktop, MediaCommand, PowerAction, Window, WindowAction};
 use crate::speech::Speaker;
 use crate::util::{in_path, run_quiet, spawn_detached, speak_number};
+use crate::weather;
 
 /// What the main loop should do after a command.
 pub enum Outcome {
@@ -25,10 +26,13 @@ pub struct Assistant {
     pub speaker: Speaker,
     desktop: Desktop,
     apps: AppIndex,
+    /// The app opened most recently and when, so "open spotify and play"
+    /// sends play to Spotify rather than whatever else has a player.
+    last_opened: Option<(String, Instant)>,
 }
 
 const HELP: &str = "I can open, switch between and close apps, open websites in new tabs, \
-search the web or YouTube, control music, change the volume or brightness, \
+search the web or YouTube, tell the weather, control music, change the volume or brightness, \
 turn Wi-Fi and Bluetooth on or off, set timers, do simple maths, tell the time, \
 lock, suspend or shut down the computer, and tell jokes. Say goodbye to stop me.";
 
@@ -48,6 +52,7 @@ impl Assistant {
             speaker,
             desktop: Desktop::connect(),
             apps: AppIndex::load(),
+            last_opened: None,
         }
     }
 
@@ -138,6 +143,7 @@ impl Assistant {
             }
             Intent::ListWindows => self.list_windows(),
 
+            Intent::Weather { place, tomorrow } => self.weather(place, tomorrow),
             Intent::Search(q) => {
                 if self.open_url(&format!("https://duckduckgo.com/?q={}", url_encode(&q))) {
                     self.say(&format!("Searching the web for {q}."));
@@ -280,6 +286,7 @@ impl Assistant {
     }
 
     fn open(&mut self, target: &str, new_window: bool) {
+        self.last_opened = Some((target.to_string(), Instant::now()));
         if let Some(dir) = folder(target) {
             match spawn_detached("xdg-open", &[&dir.to_string_lossy()]) {
                 true => self.say(&format!("Opening {target}.")),
@@ -448,12 +455,55 @@ impl Assistant {
     // ---- System ------------------------------------------------------------
 
     fn media(&self, cmd: MediaCommand) {
+        // Just opened an app? Wait for its player to appear and use that one.
+        let recent = self
+            .last_opened
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(30))
+            .and_then(|(name, _)| name.split_whitespace().next().map(str::to_string));
+        if let Some(name) = &recent {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !self.desktop.has_player_named(name) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(300));
+            }
+        }
         if !self.desktop.has_media_player() {
-            self.say("I don't see any music or video playing.");
+            self.say("I don't see any music or video player.");
             return;
         }
-        if !self.desktop.media(cmd) {
+        if !self.desktop.media_on(recent.as_deref(), cmd) {
             self.say("Sorry, the player didn't respond.");
+            return;
+        }
+        // Confirm out loud, so nothing happens silently. (Not for pause:
+        // the silence says it.)
+        match cmd {
+            MediaCommand::Play => self.say("Playing."),
+            MediaCommand::Next => self.say("Next track."),
+            MediaCommand::Previous => self.say("Previous track."),
+            MediaCommand::Pause | MediaCommand::Toggle => {}
+        }
+    }
+
+    fn weather(&self, place: Option<String>, tomorrow: bool) {
+        let Some(name) = place.or_else(weather::saved_place) else {
+            self.say("Which city? For example, say: weather in Philadelphia.");
+            return;
+        };
+        let result = weather::find_place(&name).and_then(|p| match p {
+            None => Ok(None),
+            Some(p) => weather::forecast(&p, tomorrow).map(|f| Some((p, f))),
+        });
+        match result {
+            Ok(Some((p, report))) => {
+                weather::save_place(&p.name);
+                self.say(&report);
+            }
+            Ok(None) => self.say(&format!("Sorry, I couldn't find a place called {name}.")),
+            Err(e) => {
+                eprintln!("warning: weather lookup failed: {e}");
+                self.say("Sorry, I couldn't get the weather. Are you online?");
+            }
         }
     }
 

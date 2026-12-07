@@ -75,6 +75,12 @@ pub enum Intent {
     ShowDesktop,
     ListWindows,
 
+    /// Weather forecast for `place` (or the last place asked about).
+    Weather {
+        place: Option<String>,
+        tomorrow: bool,
+    },
+
     // Web
     Search(String),
     YouTube(String),
@@ -423,6 +429,9 @@ pub fn parse(text: &str) -> Intent {
         }
     }
 
+    if let Some(w) = parse_weather(&words) {
+        return w;
+    }
     if let Some(q) = after(
         &s,
         &[
@@ -433,8 +442,9 @@ pub fn parse(text: &str) -> Intent {
             "look up ",
         ],
     ) {
+        let q = search_query(q);
         if !q.is_empty() {
-            return Intent::Search(q.to_string());
+            return Intent::Search(q);
         }
     }
     if has("time") && !has_any(&["timer", "times"]) {
@@ -465,15 +475,138 @@ pub fn parse(text: &str) -> Intent {
         }
     }
     // A question we can't answer ourselves: hand it to a web search.
-    if let Some(q) = after(
-        &s,
-        &["what is ", "who is ", "what are ", "who are ", "where is "],
-    ) {
-        if !q.is_empty() {
-            return Intent::Search(s.clone());
-        }
+    const QUESTION_WORDS: &[&str] = &[
+        "what", "who", "where", "when", "why", "how", "which", "whose", "is", "are", "was", "were",
+        "does", "do", "did", "can", "could", "will", "would", "should",
+    ];
+    if words.len() >= 3 && QUESTION_WORDS.contains(&words[0]) {
+        return Intent::Search(s.clone());
     }
     Intent::Unknown(s)
+}
+
+/// Splits "open spotify and play a song" into separate commands. Only splits
+/// when every part is a command on its own and they're different kinds, so
+/// "search for rock and roll" or "what's the weather and is it raining" stay whole.
+pub fn parse_all(text: &str) -> Vec<Intent> {
+    let s = normalise(text);
+    for sep in [" and then ", " then ", " and also ", " and "] {
+        let parts: Vec<&str> = s
+            .split(sep)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let intents: Vec<Intent> = parts.iter().map(|p| parse(p)).collect();
+        let standalone = |i: &Intent| !matches!(i, Intent::Unknown(_) | Intent::Search(_));
+        let kinds: Vec<_> = intents.iter().map(std::mem::discriminant).collect();
+        let distinct = kinds
+            .iter()
+            .enumerate()
+            .all(|(i, k)| !kinds[..i].contains(k));
+        if intents.iter().all(standalone) && distinct {
+            return intents;
+        }
+    }
+    vec![parse(&s)]
+}
+
+/// Removes filler around a search: "google to know the weather" -> "the weather".
+fn search_query(q: &str) -> String {
+    let mut q = q.trim();
+    for _ in 0..3 {
+        for filler in [
+            "on google ",
+            "google ",
+            "on the web ",
+            "the web ",
+            "the internet ",
+            "online ",
+            "for ",
+            "to know ",
+            "to find out ",
+            "to find ",
+            "to see ",
+            "about ",
+        ] {
+            q = q.strip_prefix(filler).unwrap_or(q);
+        }
+    }
+    for tail in [
+        " and tell me",
+        " and report back",
+        " for me",
+        " on google",
+        " online",
+    ] {
+        if let Some(i) = q.find(tail) {
+            q = &q[..i];
+        }
+    }
+    q.trim().to_string()
+}
+
+const WEATHER_WORDS: &[&str] = &[
+    "weather",
+    "forecast",
+    "temperature",
+    "rain",
+    "raining",
+    "rainy",
+    "snow",
+    "snowing",
+    "umbrella",
+    "sunny",
+    "humid",
+    "humidity",
+];
+
+fn parse_weather(words: &[&str]) -> Option<Intent> {
+    if !words.iter().any(|w| WEATHER_WORDS.contains(w)) {
+        return None;
+    }
+    // "temperature" of the CPU etc. isn't weather.
+    if words
+        .iter()
+        .any(|w| ["cpu", "processor", "gpu", "laptop", "computer"].contains(w))
+    {
+        return None;
+    }
+    let tomorrow = words.contains(&"tomorrow");
+    // The place follows the last "in", "for" or "at": "weather update for philly".
+    let mut place = None;
+    for (i, w) in words.iter().enumerate() {
+        if matches!(*w, "in" | "for" | "at") {
+            let rest: Vec<&str> = words[i + 1..]
+                .iter()
+                .copied()
+                .take_while(|w| {
+                    !matches!(
+                        *w,
+                        "and"
+                            | "today"
+                            | "tomorrow"
+                            | "now"
+                            | "right"
+                            | "please"
+                            | "this"
+                            | "tonight"
+                    )
+                })
+                .collect();
+            let candidate = rest.join(" ");
+            let is_place = !candidate.is_empty()
+                && !rest.iter().any(|w| {
+                    WEATHER_WORDS.contains(w) || ["the", "me", "us", "a", "my"].contains(w)
+                });
+            if is_place {
+                place = Some(candidate);
+            }
+        }
+    }
+    Some(Intent::Weather { place, tomorrow })
 }
 
 fn on_off(words: &[&str]) -> Option<bool> {
@@ -540,6 +673,13 @@ fn parse_volume(s: &str, words: &[&str]) -> Option<Volume> {
     if has_any(&["mute", "silence"]) {
         return Some(Volume::Mute);
     }
+    if let Some(i) = words.iter().position(|w| *w == "too") {
+        match words.get(i + 1) {
+            Some(&"loud") => return Some(Volume::Change(Level::Down)),
+            Some(&"quiet" | &"soft") => return Some(Volume::Change(Level::Up)),
+            _ => {}
+        }
+    }
     if !has_any(&["volume", "louder", "quieter", "sound"]) {
         return None;
     }
@@ -559,9 +699,17 @@ fn parse_volume(s: &str, words: &[&str]) -> Option<Volume> {
 fn parse_brightness(words: &[&str]) -> Option<Level> {
     let has_any = |ws: &[&str]| ws.iter().any(|w| words.contains(w));
     let about = has_any(&["brightness", "brighter", "dimmer", "darker"])
-        || (has_any(&["screen", "display"]) && has_any(&["dim", "bright"]));
+        || (has_any(&["screen", "display"]) && has_any(&["dim", "bright", "dark"]));
     if !about {
         return None;
+    }
+    // A complaint asks for the opposite: "the screen is too bright" -> dimmer.
+    if let Some(i) = words.iter().position(|w| *w == "too") {
+        match words.get(i + 1) {
+            Some(&"bright") => return Some(Level::Down),
+            Some(&"dark" | &"dim") => return Some(Level::Up),
+            _ => {}
+        }
     }
     let level = parse_level(
         words,
@@ -933,6 +1081,68 @@ mod tests {
             }
         );
         assert_eq!(parse("By."), Intent::Quit);
+        assert_eq!(
+            parse("the screen is too bright"),
+            Intent::Brightness(Level::Down)
+        );
+        assert_eq!(
+            parse("the screen is too dark"),
+            Intent::Brightness(Level::Up)
+        );
+        assert_eq!(
+            parse("the music is too loud"),
+            Intent::Volume(Volume::Change(Level::Down))
+        );
+        // Phrasings from real use:
+        let philly = Intent::Weather {
+            place: Some("philly".into()),
+            tomorrow: false,
+        };
+        assert_eq!(parse("check the rain condition for philly"), philly);
+        assert_eq!(parse("give me the weather update for philly"), philly);
+        assert_eq!(parse("check the rain weather for philly"), philly);
+        assert_eq!(
+            parse_all(
+                "search google to know the weather update for philly and report me the weather"
+            ),
+            vec![philly.clone()]
+        );
+        assert_eq!(
+            parse("will it rain tomorrow in new york"),
+            Intent::Weather {
+                place: Some("new york".into()),
+                tomorrow: true
+            }
+        );
+        assert_eq!(
+            parse("what's the weather"),
+            Intent::Weather {
+                place: None,
+                tomorrow: false
+            }
+        );
+        assert_eq!(
+            parse("when is the next train in philly"),
+            Intent::Search("when is the next train in philly".into())
+        );
+        assert_eq!(
+            parse_all("open spotify and play a song"),
+            vec![
+                Intent::Open {
+                    target: "spotify".into(),
+                    new_window: false
+                },
+                Intent::Media(MediaCommand::Play)
+            ]
+        );
+        assert_eq!(
+            parse_all("search for rock and roll"),
+            vec![Intent::Search("rock and roll".into())]
+        );
+        assert_eq!(
+            parse("search google for rust tutorials"),
+            Intent::Search("rust tutorials".into())
+        );
         assert_eq!(
             parse("Turned the volume down."),
             Intent::Volume(Volume::Change(Level::Down))

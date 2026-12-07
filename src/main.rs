@@ -8,9 +8,11 @@ mod apps;
 mod audio;
 mod commands;
 mod desktop;
+mod router;
 mod speech;
 mod stt;
 mod util;
+mod weather;
 mod whisper;
 
 use std::io::{self, BufRead, Write};
@@ -74,6 +76,16 @@ struct Args {
     #[arg(long)]
     whisper: Option<PathBuf>,
 
+    /// Experimental: FunctionGemma model folder, used to understand commands
+    /// the built-in rules don't. Off unless given here or in $TUXIE_ROUTER,
+    /// because the model is not yet reliable (see README).
+    #[arg(long)]
+    router: Option<PathBuf>,
+
+    /// Show which actions FunctionGemma picks for TEXT, then exit.
+    #[arg(long, value_name = "TEXT")]
+    route: Option<String>,
+
     /// List the installed apps Tuxie can open, then exit.
     #[arg(long)]
     list_apps: bool,
@@ -92,6 +104,31 @@ const CHUNK_SAMPLES: usize = SAMPLE_RATE as usize / 10;
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    if let Some(text) = &args.route {
+        let Some(dir) = find_router(args.router.as_ref()) else {
+            eprintln!("No FunctionGemma model found (run ./setup.sh).");
+            return ExitCode::FAILURE;
+        };
+        let mut router = match router::Router::load(&dir) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!("rules: {:?}", commands::parse_all(text));
+        let started = std::time::Instant::now();
+        match router.generate(text) {
+            Ok(out) => {
+                println!("model ({} ms): {out}", started.elapsed().as_millis());
+                for call in router::parse_calls(&out) {
+                    println!("  {} -> {:?}", call.name, router::to_intent(&call));
+                }
+            }
+            Err(e) => eprintln!("error: {e}"),
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.list_apps {
         let apps = apps::AppIndex::load();
         let mut list: Vec<_> = apps.all().iter().collect();
@@ -122,10 +159,33 @@ fn main() -> ExitCode {
     }
 
     let mut assistant = Assistant::new(Speaker::new(args.mute, args.voice.clone()));
+    // Opt-in only: no default location.
+    let router_dir = args
+        .router
+        .clone()
+        .or_else(|| std::env::var_os("TUXIE_ROUTER").map(PathBuf::from));
+    let router = match router_dir {
+        Some(dir) => {
+            println!("Loading FunctionGemma from {} ...", dir.display());
+            match router::Router::load(&dir) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    eprintln!("warning: {e}; continuing with the built-in rules only");
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    let convo = Conversation {
+        pending: None,
+        router,
+        verbose: args.verbose,
+    };
     let result = if args.text {
-        run_text(&mut assistant)
+        run_text(&mut assistant, convo)
     } else {
-        run_voice(&args, &mut assistant)
+        run_voice(&args, &mut assistant, convo)
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -136,10 +196,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Tracks a yes/no question between one utterance and the next.
-#[derive(Default)]
+/// Tracks a yes/no question between one utterance and the next, and
+/// decides what each sentence means.
 struct Conversation {
     pending: Option<Intent>,
+    /// Understands what the rules don't. Optional: Tuxie works without it.
+    router: Option<router::Router>,
+    verbose: bool,
 }
 
 enum Next {
@@ -158,7 +221,43 @@ impl Conversation {
             assistant.speaker.say("Okay, never mind.");
             return Next::Done;
         }
-        self.run(assistant, commands::parse(text))
+        for intent in self.understand(text) {
+            match self.run(assistant, intent) {
+                Next::Done => {}
+                // Stop at a question or quit; drop the rest.
+                other => return other,
+            }
+        }
+        Next::Done
+    }
+
+    /// Rules first (fast, predictable); FunctionGemma only when they fail.
+    fn understand(&mut self, text: &str) -> Vec<Intent> {
+        let intents = commands::parse_all(text);
+        if !matches!(intents.as_slice(), [Intent::Unknown(_)]) {
+            return intents;
+        }
+        let Some(router) = self.router.as_mut() else {
+            return intents;
+        };
+        let started = std::time::Instant::now();
+        let routed = router.route(text);
+        if self.verbose {
+            println!(
+                "  (FunctionGemma: {routed:?} in {} ms)",
+                started.elapsed().as_millis()
+            );
+        }
+        if !routed.is_empty() {
+            return routed;
+        }
+        // Nothing fits: a longer sentence is probably a question for the web.
+        let cleaned = commands::clean(text);
+        if cleaned.split_whitespace().count() >= 3 {
+            vec![Intent::Search(cleaned)]
+        } else {
+            intents
+        }
     }
 
     fn run(&mut self, assistant: &mut Assistant, intent: Intent) -> Next {
@@ -174,10 +273,9 @@ impl Conversation {
 }
 
 /// Keyboard mode: handy for trying out commands without a microphone.
-fn run_text(assistant: &mut Assistant) -> Result<(), String> {
+fn run_text(assistant: &mut Assistant, mut convo: Conversation) -> Result<(), String> {
     println!("Text mode. Type a command (e.g. \"what time is it\"), or \"goodbye\" to quit.");
     let stdin = io::stdin();
-    let mut convo = Conversation::default();
     loop {
         print!("> ");
         io::stdout().flush().ok();
@@ -219,13 +317,22 @@ fn find_model(explicit: Option<&PathBuf>) -> Result<PathBuf, String> {
     })
 }
 
+fn find_router(explicit: Option<&PathBuf>) -> Option<PathBuf> {
+    find_model_dir(explicit, "TUXIE_ROUTER", "functiongemma")
+}
+
 fn find_whisper(explicit: Option<&PathBuf>) -> Option<PathBuf> {
+    find_model_dir(explicit, "TUXIE_WHISPER", "whisper")
+}
+
+/// `explicit`, else $`env`, else ~/.local/share/tuxie/`name`: the first that has a model.
+fn find_model_dir(explicit: Option<&PathBuf>, env: &str, name: &str) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.clone());
     }
-    let env = std::env::var_os("TUXIE_WHISPER").map(PathBuf::from);
+    let env = std::env::var_os(env).map(PathBuf::from);
     let home =
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/tuxie/whisper"));
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/tuxie").join(name));
     [env, home]
         .into_iter()
         .flatten()
@@ -241,7 +348,11 @@ fn strip_wake_word<'a>(text: &'a str, wake: &str) -> Option<&'a str> {
     Some(text.get(end.min(text.len())..).unwrap_or("").trim())
 }
 
-fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
+fn run_voice(
+    args: &Args,
+    assistant: &mut Assistant,
+    mut convo: Conversation,
+) -> Result<(), String> {
     let model_path = find_model(args.model.as_ref())?;
     vosk::set_log_level(vosk::LogLevel::Error);
     println!("Loading speech model from {} ...", model_path.display());
@@ -291,7 +402,6 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
         );
     }
     assistant.speaker.say("Tuxie is ready.");
-    let mut convo = Conversation::default();
 
     // Audio recorded while Tuxie itself was talking, which must not be
     // mistaken for the user. (Audio recorded while it was only thinking is kept.)

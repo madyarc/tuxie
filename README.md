@@ -39,7 +39,8 @@ tuxie: Timer set for 5 minutes.
 |---|---|
 | pause / play / next song / previous song | Controls whatever is playing (Spotify, Firefox, phone via KDE Connect…) |
 | what song is this | Title and artist |
-| search for rust tutorials / who is ada lovelace | DuckDuckGo search in a new tab |
+| what's the weather / will it rain tomorrow in boston / weather update for philly | Forecast from [Open-Meteo](https://open-meteo.com) (free, no account). Remembers the last city |
+| search for rust tutorials / who is ada lovelace / when is the next train | DuckDuckGo search in a new tab. Any question Tuxie can't answer itself goes here |
 | play lofi beats on youtube | YouTube search |
 | volume up / set volume to fifty / mute | Volume (PipeWire or PulseAudio) |
 | brightness down / set brightness to thirty | Screen brightness |
@@ -51,6 +52,12 @@ tuxie: Timer set for 5 minutes.
 | what time is it / what is twelve times four | Time and simple maths |
 | tell me a joke / what can you do | Small talk and help |
 | goodbye | Quits Tuxie |
+
+Two commands can be joined with "and" or "then": "open spotify and play a song"
+starts Spotify, waits for it, then presses play in Spotify.
+
+Weather is the only feature that uses the internet (besides opening web pages):
+the city name is sent to Open-Meteo.
 
 Window control and brightness use KDE Plasma's D-Bus interfaces. On other
 desktops, apps still launch, but switching, closing and listing windows aren't available.
@@ -161,11 +168,30 @@ heavy to run continuously.
 - `src/apps.rs`: finds installed apps from `.desktop` files and default-app settings.
 - `src/desktop.rs`: D-Bus: KWin window scripts, media players (MPRIS), brightness, logout/shutdown.
 - `src/speech.rs`: text-to-speech through `espeak-ng`, `espeak` or `spd-say`.
+- `src/weather.rs`: weather lookups with Open-Meteo, through `curl`.
+- `src/router.rs`: experimental FunctionGemma fallback (see below).
 - `src/util.rs`: helpers, including spoken-number parsing ("twenty five" → 25).
+
+### Experimental: FunctionGemma fallback
+
+When the rules don't recognise a sentence, Tuxie can ask Google's
+[FunctionGemma 270M](https://huggingface.co/google/functiongemma-270m-it) which
+action to take. It is **off by default**: untrained for Tuxie, it often picks
+the wrong action (in testing, "kill firefox" became "shut down") and takes
+4-12 s on a laptop CPU. Google recommends fine-tuning it first. To try it:
+
+```sh
+mkdir -p ~/.local/share/tuxie/functiongemma && cd ~/.local/share/tuxie/functiongemma
+for f in config.json tokenizer.json model.safetensors; do
+  curl -fLO https://huggingface.co/unsloth/functiongemma-270m-it/resolve/main/$f
+done
+tuxie --route "turn the music up a bit"           # see what it picks
+tuxie --router ~/.local/share/tuxie/functiongemma  # use it as the fallback
+```
 
 ### Adding a command
 
 1. Add a variant to `Intent` in `src/commands.rs`.
-2. Match it in `parse()`, e.g. `if has("weather") { return Intent::Weather; }`.
+2. Match it in `parse()`, e.g. `if has("joke") { return Intent::Joke; }`.
 3. Handle it in `Assistant::execute()` in `src/actions.rs`.
 4. Add a case to the tests, then run `cargo test`.

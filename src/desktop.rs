@@ -201,6 +201,12 @@ callDBus({me}, "/", "org.tuxie.Assistant", "Report", JSON.stringify(out));"#,
 
     /// Picks the media player to control: one that's playing, else paused, else any.
     fn media_player(&self) -> Option<Proxy<'_>> {
+        self.media_player_preferring(None)
+    }
+
+    /// Like `media_player`, but a player whose name contains `prefer`
+    /// (e.g. "spotify") wins over all others.
+    fn media_player_preferring(&self, prefer: Option<&str>) -> Option<Proxy<'_>> {
         let conn = self.conn.as_ref()?;
         let dbus = Proxy::new(
             conn,
@@ -224,11 +230,13 @@ callDBus({me}, "/", "org.tuxie.Assistant", "Report", JSON.stringify(out));"#,
                 let status: String = p.get_property("PlaybackStatus").unwrap_or_default();
                 // Prefer this computer's players over phones connected through KDE Connect.
                 let remote = n.contains("kdeconnect") as u8;
-                let rank = match status.as_str() {
-                    "Playing" => 0,
-                    "Paused" => 2,
-                    _ => 4,
-                } + remote;
+                let preferred = prefer.is_some_and(|p| n.to_lowercase().contains(p));
+                let base: u8 = match status.as_str() {
+                    "Playing" => 1,
+                    "Paused" => 3,
+                    _ => 5,
+                };
+                let rank = if preferred { 0 } else { base + remote };
                 Some((rank, n))
             })
             .collect();
@@ -247,8 +255,29 @@ callDBus({me}, "/", "org.tuxie.Assistant", "Report", JSON.stringify(out));"#,
         self.media_player().is_some()
     }
 
-    pub fn media(&self, cmd: MediaCommand) -> bool {
-        let Some(player) = self.media_player() else {
+    /// Whether an MPRIS player whose bus name contains `name` is running.
+    pub fn has_player_named(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.conn.as_ref().is_some_and(|conn| {
+            Proxy::new(
+                conn,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+            )
+            .ok()
+            .and_then(|d| d.call::<_, _, Vec<String>>("ListNames", &()).ok())
+            .is_some_and(|names| {
+                names.iter().any(|n| {
+                    n.starts_with("org.mpris.MediaPlayer2.") && n.to_lowercase().contains(&name)
+                })
+            })
+        })
+    }
+
+    /// Sends `cmd` to a player, preferring one whose name contains `prefer`.
+    pub fn media_on(&self, prefer: Option<&str>, cmd: MediaCommand) -> bool {
+        let Some(player) = self.media_player_preferring(prefer) else {
             return false;
         };
         let method = match cmd {
