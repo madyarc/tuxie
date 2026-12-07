@@ -60,9 +60,18 @@ struct Args {
     #[arg(long)]
     mute: bool,
 
-    /// Voice for espeak-ng / espeak (e.g. "en-us", "en-gb+f3").
-    #[arg(long)]
-    voice: Option<String>,
+    /// Voice for espeak-ng / espeak (e.g. "en-us", "en-gb", "en-us+f3").
+    #[arg(long, default_value = "en-us")]
+    voice: String,
+
+    /// Speaking rate in words per minute (espeak-ng). Lower is clearer.
+    #[arg(long, default_value_t = 150)]
+    rate: u32,
+
+    /// Extra pause between words, in units of 10 ms (espeak-ng), so words
+    /// don't run together.
+    #[arg(long, default_value_t = 3)]
+    word_gap: u32,
 
     /// Type commands instead of speaking them (no microphone or model needed).
     #[arg(short, long)]
@@ -173,7 +182,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let mut assistant = Assistant::new(Speaker::new(args.mute, args.voice.clone()));
+    let mut assistant = Assistant::new(Speaker::new(
+        args.mute,
+        speech::Voice {
+            name: args.voice.clone(),
+            rate: args.rate,
+            word_gap: args.word_gap,
+        },
+    ));
     let router = match find_router(args.router.as_ref()) {
         Some(dir) => {
             println!("Loading language model from {} ...", dir.display());

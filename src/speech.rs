@@ -11,15 +11,25 @@ enum Backend {
     SpdSay,
 }
 
+/// How espeak speaks.
+#[derive(Debug, Clone)]
+pub struct Voice {
+    pub name: String,
+    /// Words per minute.
+    pub rate: u32,
+    /// Pause between words, in 10 ms units.
+    pub word_gap: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct Speaker {
     backend: Option<Backend>,
-    voice: Option<String>,
+    voice: Voice,
 }
 
 impl Speaker {
     /// Picks the first available synthesizer. With `muted`, replies are only printed.
-    pub fn new(muted: bool, voice: Option<String>) -> Self {
+    pub fn new(muted: bool, voice: Voice) -> Self {
         let backend = if muted {
             None
         } else if in_path("espeak-ng") {
@@ -51,17 +61,18 @@ impl Speaker {
                 c
             }
         };
-        match (backend, &self.voice) {
-            (Backend::EspeakNg | Backend::Espeak, Some(v)) => {
-                cmd.args(["-v", v]);
+        let v = &self.voice;
+        match backend {
+            Backend::EspeakNg | Backend::Espeak => {
+                cmd.args(["-v", &v.name])
+                    .args(["-s", &v.rate.to_string()])
+                    .args(["-g", &v.word_gap.to_string()]);
             }
-            (Backend::SpdSay, Some(v)) => {
-                cmd.args(["-l", v]);
+            Backend::SpdSay => {
+                // spd-say's rate is -100..100, with 0 its default (~175 wpm).
+                let rate = ((v.rate as i32 - 175) * 100 / 175).clamp(-100, 100);
+                cmd.args(["-r", &rate.to_string()]);
             }
-            _ => {}
-        }
-        if matches!(backend, Backend::EspeakNg | Backend::Espeak) {
-            cmd.args(["-s", "165"]);
         }
         // `--` stops text that starts with '-' from being read as an option.
         cmd.arg("--").arg(text);

@@ -153,6 +153,18 @@ Tips:
 - Headphones stop Tuxie from hearing itself. It already ignores audio
   recorded while it is talking.
 
+### Voice
+
+Tuxie speaks with espeak-ng. Defaults: `--voice en-us --rate 150 --word-gap 3`
+(US English, 150 words per minute, 30 ms between words so they don't run
+together). To try others, listen first, then pass the options to `tuxie` (for
+the service, add them to `ExecStart` in `~/.config/systemd/user/tuxie.service`):
+
+```sh
+espeak-ng -v en-us -s 140 -g 5 "The CPU is at 57 degrees Celsius. That's normal."
+espeak-ng --voices=en    # list voices; variants like en-us+f3 change the timbre
+```
+
 ## How it works
 
 ```
