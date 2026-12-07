@@ -8,6 +8,7 @@ mod apps;
 mod audio;
 mod commands;
 mod desktop;
+mod power;
 mod router;
 mod speech;
 mod stt;

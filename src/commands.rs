@@ -94,6 +94,8 @@ pub enum Intent {
     WifiStatus,
     Bluetooth(bool),
     Battery,
+    /// Show (None) or change the power profile.
+    PowerProfile(Option<Profile>),
     Lock,
     Screenshot,
     Suspend,
@@ -104,6 +106,89 @@ pub enum Intent {
     },
 
     Unknown(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Profile {
+    PowerSaver,
+    Balanced,
+    Performance,
+}
+
+impl Profile {
+    /// The name power-profiles-daemon uses.
+    pub fn id(self) -> &'static str {
+        match self {
+            Profile::PowerSaver => "power-saver",
+            Profile::Balanced => "balanced",
+            Profile::Performance => "performance",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Profile::PowerSaver, Profile::Balanced, Profile::Performance]
+            .into_iter()
+            .find(|p| p.id() == id)
+    }
+
+    pub fn spoken(self) -> &'static str {
+        match self {
+            Profile::PowerSaver => "power saver",
+            Profile::Balanced => "balanced",
+            Profile::Performance => "performance",
+        }
+    }
+}
+
+/// "switch to power saver mode" -> Some(Some(PowerSaver)); "what's the power
+/// profile" -> Some(None).
+fn parse_profile(s: &str, words: &[&str]) -> Option<Option<Profile>> {
+    let has = |w: &str| words.contains(&w);
+    let named = if s.contains("power saver")
+        || s.contains("power saving")
+        || s.contains("battery saver")
+        || s.contains("battery saving")
+        || s.contains("low power")
+        || s.contains("save power")
+        || s.contains("save battery")
+        || s.contains("eco mode")
+    {
+        Some(Profile::PowerSaver)
+    } else if has("performance") || s.contains("high power") || s.contains("max power") {
+        Some(Profile::Performance)
+    } else if has("balanced") || has("balance") {
+        Some(Profile::Balanced)
+    } else {
+        None
+    };
+    let about = has("profile")
+        || s.contains("power mode")
+        || s.contains("energy mode")
+        || named.is_some()
+            && (has("mode")
+                || has("switch")
+                || has("set")
+                || has("turn")
+                || has("enable")
+                || has("use")
+                || has("change")
+                || has("go")
+                || words.len() <= 2);
+    if !about {
+        return None;
+    }
+    // "what's the power profile", "which power mode am i in" -> just report.
+    let asking = matches!(
+        words.first(),
+        Some(&("what" | "which" | "is" | "are" | "am" | "tell" | "show" | "check"))
+    );
+    Some(
+        if asking && !(has("switch") || has("set") || has("change")) {
+            None
+        } else {
+            named
+        },
+    )
 }
 
 /// Lowercases and removes punctuation, keeping apostrophes and dots inside
@@ -139,6 +224,8 @@ fn normalise(text: &str) -> String {
         (" you tube ", " youtube "),
         (" fire fox ", " firefox "),
         (" turned ", " turn "),
+        (" spotty ", " spotify "),
+        (" spot if i ", " spotify "),
     ] {
         s = s.replace(from, to);
     }
@@ -260,7 +347,21 @@ pub fn parse(text: &str) -> Intent {
     if has("joke") || s.contains("make me laugh") {
         return Intent::Joke;
     }
-    if has("battery") {
+    if let Some(p) = parse_profile(&s, &words) {
+        return Intent::PowerProfile(p);
+    }
+    if has_any(&[
+        "battery",
+        "charging",
+        "charger",
+        "charge",
+        "charged",
+        "plugged",
+        "unplugged",
+    ]) || s.contains("power status")
+        || s.contains("power state")
+        || s.contains("plugged in")
+    {
         return Intent::Battery;
     }
 
@@ -1081,6 +1182,47 @@ mod tests {
             }
         );
         assert_eq!(parse("By."), Intent::Quit);
+        // Power and charging, phrased as in real use:
+        for q in [
+            "is the device plugged in",
+            "is the system in charging",
+            "what is the charging status",
+            "what is the power status",
+        ] {
+            assert_eq!(parse(q), Intent::Battery, "{q}");
+        }
+        assert_eq!(
+            parse("what is the power profile"),
+            Intent::PowerProfile(None)
+        );
+        assert_eq!(
+            parse("which power mode am i in"),
+            Intent::PowerProfile(None)
+        );
+        assert_eq!(
+            parse("switch to power saver mode"),
+            Intent::PowerProfile(Some(Profile::PowerSaver))
+        );
+        assert_eq!(
+            parse("set the power profile to performance"),
+            Intent::PowerProfile(Some(Profile::Performance))
+        );
+        assert_eq!(
+            parse("turn on battery saver"),
+            Intent::PowerProfile(Some(Profile::PowerSaver))
+        );
+        assert_eq!(
+            parse("use balanced mode"),
+            Intent::PowerProfile(Some(Profile::Balanced))
+        );
+        assert_eq!(
+            parse("performance mode"),
+            Intent::PowerProfile(Some(Profile::Performance))
+        );
+        assert_eq!(
+            parse("change the power profile to balanced"),
+            Intent::PowerProfile(Some(Profile::Balanced))
+        );
         assert_eq!(
             parse("the screen is too bright"),
             Intent::Brightness(Level::Down)

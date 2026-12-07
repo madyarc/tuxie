@@ -45,7 +45,8 @@ tuxie: Timer set for 5 minutes.
 | volume up / set volume to fifty / mute | Volume (PipeWire or PulseAudio) |
 | brightness down / set brightness to thirty | Screen brightness |
 | turn off wifi / turn on bluetooth / am I connected | Network and Bluetooth |
-| how's my battery | Battery level and charging state |
+| how's my battery / is it charging / is the charger plugged in | Battery level, charger and power profile |
+| what's the power profile / switch to power saver / performance mode / balanced mode | Power profiles (power-profiles-daemon or Fedora's tuned-ppd, over D-Bus) |
 | lock the screen / take a screenshot / suspend | Desktop actions |
 | shut down / restart / log out | Asks "are you sure?" first; answer yes or no without the wake word |
 | set a timer for two minutes / set a reminder for ten minutes / remind me to call mom in an hour | Timers and reminders (spoken + notification) |
@@ -168,6 +169,7 @@ heavy to run continuously.
 - `src/apps.rs`: finds installed apps from `.desktop` files and default-app settings.
 - `src/desktop.rs`: D-Bus: KWin window scripts, media players (MPRIS), brightness, logout/shutdown.
 - `src/speech.rs`: text-to-speech through `espeak-ng`, `espeak` or `spd-say`.
+- `src/power.rs`: power profiles over D-Bus and charger state.
 - `src/weather.rs`: weather lookups with Open-Meteo, through `curl`.
 - `src/router.rs`: experimental FunctionGemma fallback (see below).
 - `src/util.rs`: helpers, including spoken-number parsing ("twenty five" → 25).
