@@ -1,0 +1,11 @@
+[package]
+name = "voxa"
+version = "0.1.0"
+edition = "2021"
+description = "A small offline Siri-style voice assistant for Linux"
+license = "MIT"
+
+[dependencies]
+vosk = "0.3"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
