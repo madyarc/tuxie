@@ -100,23 +100,30 @@ pub enum Intent {
     Unknown(String),
 }
 
-/// Lowercases, drops punctuation and filler words like "please".
-fn normalise(text: &str) -> String {
-    let cleaned: String = text
+/// Lowercases and removes punctuation, keeping apostrophes and dots inside
+/// words ("what's", "github.com"): "Computer, set a timer for 10 minutes."
+/// becomes "computer set a timer for 10 minutes".
+pub fn clean(text: &str) -> String {
+    let mapped: String = text
         .to_lowercase()
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '\'' || c == '.' {
-                c
-            } else {
-                ' '
-            }
+        .map(|c| match c {
+            '\u{2019}' => '\'',
+            c if c.is_alphanumeric() || c == '\'' || c == '.' => c,
+            _ => ' ',
         })
         .collect();
-    let mut s = format!(
-        " {} ",
-        cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
-    );
+    mapped
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '.' || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Lowercases, drops punctuation and filler words like "please".
+fn normalise(text: &str) -> String {
+    let mut s = format!(" {} ", clean(text));
     for (from, to) in [
         (" what's ", " what is "),
         (" who's ", " who is "),
@@ -125,6 +132,7 @@ fn normalise(text: &str) -> String {
         (" maximise ", " maximize "),
         (" you tube ", " youtube "),
         (" fire fox ", " firefox "),
+        (" turned ", " turn "),
     ] {
         s = s.replace(from, to);
     }
@@ -221,9 +229,9 @@ pub fn parse(text: &str) -> Intent {
     let has_any = |ws: &[&str]| ws.iter().any(|w| words.contains(w));
 
     match s.as_str() {
-        "exit" | "quit" | "goodbye" | "good bye" | "bye" | "stop listening" | "go to sleep" => {
-            return Intent::Quit
-        }
+        // "by" / "good by": how speech recognition often writes "bye".
+        "exit" | "quit" | "goodbye" | "good bye" | "bye" | "bye bye" | "by" | "good by"
+        | "stop listening" | "go to sleep" => return Intent::Quit,
         "hello" | "hi" | "hey" | "hey there" | "hello there" | "good morning"
         | "good afternoon" | "good evening" => return Intent::Greeting,
         "thanks" | "thank you" | "thank you very much" | "cheers" => return Intent::Thanks,
@@ -617,7 +625,18 @@ fn parse_duration(words: &[&str]) -> Option<(u64, String)> {
 }
 
 fn parse_math(expr: &str) -> Option<Intent> {
-    let words: Vec<&str> = expr.split_whitespace().collect();
+    // Sound-alikes that speech recognition writes for numbers ("12 times for").
+    // Only safe here: elsewhere "for" and "to" are real words.
+    let words: Vec<&str> = expr
+        .split_whitespace()
+        .map(|w| match w {
+            "for" => "four",
+            "to" | "too" => "two",
+            "won" => "one",
+            "ate" => "eight",
+            w => w,
+        })
+        .collect();
     let (a, used_a) = parse_number(&words)?;
     let rest = &words[used_a..];
     let (op, op_len) = match rest {
@@ -886,6 +905,55 @@ mod tests {
         assert!(is_yes("yeah do it"));
         assert!(!is_yes("no"));
         assert!(!is_yes("not now"));
+    }
+
+    #[test]
+    fn whisper_style_text() {
+        assert_eq!(
+            clean("Computer, set a reminder for 10 minutes."),
+            "computer set a reminder for 10 minutes"
+        );
+        assert_eq!(clean("What\u{2019}s the time?"), "what's the time");
+        assert_eq!(clean("Open GitHub.com, please!"), "open github.com please");
+        assert_eq!(
+            parse("Set a reminder for 10 minutes."),
+            Intent::Timer {
+                seconds: 600,
+                spoken: "10 minutes".into(),
+                reminder: None
+            }
+        );
+        assert_eq!(parse("Turn off Wi-Fi."), Intent::Wifi(false));
+        assert_eq!(
+            parse("What is 12 times for?"),
+            Intent::Math {
+                a: 12.0,
+                op: Op::Mul,
+                b: 4.0
+            }
+        );
+        assert_eq!(parse("By."), Intent::Quit);
+        assert_eq!(
+            parse("Turned the volume down."),
+            Intent::Volume(Volume::Change(Level::Down))
+        );
+        // "for" stays a word outside maths:
+        assert_eq!(
+            parse("Set a timer for 5 minutes."),
+            Intent::Timer {
+                seconds: 300,
+                spoken: "5 minutes".into(),
+                reminder: None
+            }
+        );
+        assert_eq!(
+            parse("What's 12 times 4?"),
+            Intent::Math {
+                a: 12.0,
+                op: Op::Mul,
+                b: 4.0
+            }
+        );
     }
 
     #[test]

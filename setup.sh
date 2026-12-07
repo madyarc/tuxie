@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
-# Downloads the Vosk speech library (into ./vosk-lib) and a small English
-# speech model (into ~/.local/share/tuxie/model). Run once before `cargo build`.
+# Downloads the Vosk speech library (into ./vosk-lib), the small Vosk model
+# that listens for the wake word (into ~/.local/share/tuxie/model), and the
+# Whisper model that transcribes commands (into ~/.local/share/tuxie/whisper).
+# Run once before `cargo build`.
+#
+# To use a different Whisper model, set WHISPER_REPO to any Hugging Face
+# Whisper repo with model.safetensors, e.g.:
+#   rm -rf ~/.local/share/tuxie/whisper
+#   WHISPER_REPO=openai/whisper-small.en ./setup.sh
 set -euo pipefail
 
 VOSK_VERSION=0.3.45
 MODEL=vosk-model-small-en-us-0.15
 HERE="$(cd "$(dirname "$0")" && pwd)"
-MODEL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tuxie/model"
+MODEL_DIR="$HOME/.local/share/tuxie/model"
+WHISPER_REPO="${WHISPER_REPO:-distil-whisper/distil-small.en}"
+WHISPER_DIR="$HOME/.local/share/tuxie/whisper"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -37,10 +46,23 @@ else
   mv "$TMP/$MODEL" "$MODEL_DIR"
 fi
 
+if [[ -f "$WHISPER_DIR/model.safetensors" ]]; then
+  echo "Whisper model already present in $WHISPER_DIR"
+else
+  echo "Downloading Whisper model $WHISPER_REPO..."
+  mkdir -p "$TMP/whisper"
+  for f in config.json tokenizer.json model.safetensors; do
+    curl -fL --progress-bar -o "$TMP/whisper/$f" "https://huggingface.co/$WHISPER_REPO/resolve/main/$f"
+  done
+  mkdir -p "$(dirname "$WHISPER_DIR")"
+  mv "$TMP/whisper" "$WHISPER_DIR"
+  echo "$WHISPER_REPO" > "$WHISPER_DIR/SOURCE"
+fi
+
 missing=()
 command -v arecord >/dev/null || command -v pw-record >/dev/null || missing+=("alsa-utils (arecord)")
 command -v espeak-ng >/dev/null || command -v espeak >/dev/null || command -v spd-say >/dev/null || missing+=("espeak-ng")
-command -v cargo >/dev/null || missing+=("Rust (https://rustup.rs)")
+command -v cargo >/dev/null || [[ -x "$HOME/.cargo/bin/cargo" ]] || missing+=("Rust (https://rustup.rs)")
 if (( ${#missing[@]} )); then
   echo
   echo "Still needed: ${missing[*]}"

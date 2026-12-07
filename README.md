@@ -1,8 +1,10 @@
 # Tuxie
 
 A small Siri-style voice assistant for Linux, written in Rust. It runs fully
-offline: speech recognition uses [Vosk](https://alphacephei.com/vosk/), and
-commands are matched with plain keyword rules. There's no cloud service and no LLM.
+offline, with no cloud service and no LLM. A lightweight
+[Vosk](https://alphacephei.com/vosk/) model listens for the wake word, OpenAI's
+Whisper (run in pure Rust with Hugging Face's [candle](https://github.com/huggingface/candle))
+transcribes the command, and commands are matched with plain keyword rules.
 
 ```
 you:  computer what time is it
@@ -63,16 +65,19 @@ sudo dnf install alsa-utils espeak-ng
 curl https://sh.rustup.rs -sSf | sh
 ```
 
-Then download the Vosk library and English model (~40 MB), then build:
+Then download the Vosk library, the Vosk wake-word model (~40 MB) and the
+Whisper command model, then build:
 
 ```sh
 ./setup.sh
 cargo run --release
 ```
 
-`setup.sh` puts `libvosk.so` in `./vosk-lib` and the model in
-`~/.local/share/tuxie/model`. The binary finds the library through an embedded
+`setup.sh` puts `libvosk.so` in `./vosk-lib`, the Vosk model in
+`~/.local/share/tuxie/model` and the Whisper model in
+`~/.local/share/tuxie/whisper`. The binary finds the library through an embedded
 rpath, so keep `vosk-lib` where it is (or set `VOSK_LIB_DIR` when building).
+Without a Whisper model, Tuxie still works, using Vosk for commands too.
 
 ## Start automatically at login
 
@@ -129,21 +134,28 @@ can also say it on its own, wait for "Yes?", and give the command within 8 secon
 Tips:
 - Pick a wake word the model recognises reliably. Run with `-v` to see what it
   hears. Multi-word phrases work: `--wake-word "hey linux"`.
-- For better accuracy, use a larger model from
-  <https://alphacephei.com/vosk/models> (e.g. `vosk-model-en-us-0.22-lgraph`)
-  and pass it with `--model`. Models for other languages work too.
+- Any Hugging Face Whisper model with a `model.safetensors` works for
+  commands; see the top of `setup.sh` to switch. Larger is more accurate but
+  slower.
 - Headphones stop Tuxie from hearing itself. It already ignores audio
   recorded while it is talking.
 
 ## How it works
 
 ```
-arecord ──raw PCM──▶ Vosk recognizer ──text──▶ wake word? ──▶ commands::parse ──▶ actions::execute
- (audio.rs)            (main.rs)                (main.rs)       (Intent enum)       (apps, desktop, speech)
+arecord ──PCM──▶ Vosk (always on) ──"computer"?──▶ Whisper (just the command) ──▶ commands::parse ──▶ actions::execute
+ (audio.rs)        (main.rs)                         (whisper.rs)                  (Intent enum)       (apps, desktop, speech)
 ```
 
+Vosk is small enough to run all the time but makes many mistakes, so it only
+decides whether the wake word was said. The audio from the wake word on is
+then cut out and transcribed by Whisper, which is far more accurate but too
+heavy to run continuously.
+
 - `src/audio.rs`: runs `arecord`/`pw-record` and reads 16 kHz mono samples from its pipe.
-- `src/main.rs`: command-line options, the recognition loop, wake word and yes/no handling, and text mode.
+- `src/main.rs`: command-line options, the listening loop, wake word and yes/no handling, and text mode.
+- `src/stt.rs`: the `Transcriber` interface and wake-word location.
+- `src/whisper.rs`: Whisper inference with candle, including the mel filterbank.
 - `src/commands.rs`: maps text to an `Intent` (pure and unit tested).
 - `src/actions.rs`: carries out intents. `open` decides between switching, a new tab, or launching.
 - `src/apps.rs`: finds installed apps from `.desktop` files and default-app settings.

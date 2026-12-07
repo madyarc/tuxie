@@ -11,6 +11,7 @@ mod desktop;
 mod speech;
 mod stt;
 mod util;
+mod whisper;
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -66,6 +67,12 @@ struct Args {
     /// Show everything that is heard, not just commands.
     #[arg(short, long)]
     verbose: bool,
+
+    /// Whisper model folder for transcribing commands (config.json,
+    /// tokenizer.json, model.safetensors). Defaults to $TUXIE_WHISPER, then
+    /// ~/.local/share/tuxie/whisper. Without one, Vosk transcribes commands.
+    #[arg(long)]
+    whisper: Option<PathBuf>,
 
     /// List the installed apps Tuxie can open, then exit.
     #[arg(long)]
@@ -212,6 +219,19 @@ fn find_model(explicit: Option<&PathBuf>) -> Result<PathBuf, String> {
     })
 }
 
+fn find_whisper(explicit: Option<&PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.clone());
+    }
+    let env = std::env::var_os("TUXIE_WHISPER").map(PathBuf::from);
+    let home =
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/tuxie/whisper"));
+    [env, home]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("model.safetensors").is_file())
+}
+
 /// Finds the wake word in `text` and returns what was said after it.
 fn strip_wake_word<'a>(text: &'a str, wake: &str) -> Option<&'a str> {
     // Match whole words only, so "computers" or "recomputer" don't count.
@@ -236,8 +256,16 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
         .ok_or("failed to create the speech recognizer")?;
     spotter.set_words(true);
     // Stage 2 transcribes just the command.
-    let mut transcriber: Box<dyn Transcriber> =
-        Box::new(VoskTranscriber::new(&model).ok_or("failed to create the speech recognizer")?);
+    let mut transcriber: Box<dyn Transcriber> = match find_whisper(args.whisper.as_ref()) {
+        Some(dir) => {
+            println!("Loading Whisper model from {} ...", dir.display());
+            Box::new(whisper::WhisperTranscriber::load(&dir)?)
+        }
+        None => {
+            println!("No Whisper model found; using Vosk for commands too (run ./setup.sh for better accuracy).");
+            Box::new(VoskTranscriber::new(&model).ok_or("failed to create the speech recognizer")?)
+        }
+    };
 
     // Read the microphone on its own thread so audio keeps flowing while we
     // speak. Each chunk is timestamped, which lets us drop whatever the mic
@@ -265,7 +293,9 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
     assistant.speaker.say("Tuxie is ready.");
     let mut convo = Conversation::default();
 
-    let mut ignore_until = Instant::now();
+    // Audio recorded while Tuxie itself was talking, which must not be
+    // mistaken for the user. (Audio recorded while it was only thinking is kept.)
+    let mut speaking = (Instant::now(), Instant::now());
     let mut awaiting_command_until: Option<Instant> = None;
     // Everything heard since the last pause, so the command can be cut out of it.
     let mut utterance: Vec<i16> = Vec::new();
@@ -275,7 +305,7 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
     let mut utterance_offset = 0.0f32;
 
     for (at, chunk) in rx {
-        if at < ignore_until {
+        if at >= speaking.0 && at < speaking.1 {
             continue;
         }
         if utterance.is_empty() {
@@ -330,9 +360,10 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
                 if args.verbose {
                     println!("you:  {wake}");
                 }
+                let from = Instant::now();
                 assistant.speaker.say("Yes?");
+                speaking = (from, Instant::now());
                 awaiting_command_until = Some(Instant::now() + FOLLOW_UP_WINDOW);
-                ignore_until = Instant::now();
                 spotter.reset();
                 continue;
             }
@@ -352,6 +383,8 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
 
         let started = Instant::now();
         let text = transcriber.transcribe(&audio[start..]);
+        // "Computer.Bye" -> "computer bye": a dot right after the wake word is a separator.
+        let text = commands::clean(&text).replacen(&format!("{wake}."), &format!("{wake} "), 1);
         let command = strip_wake_word(&text, &wake)
             .unwrap_or(&text)
             .trim()
@@ -359,6 +392,7 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
         if args.verbose {
             println!("  (transcribed in {} ms)", started.elapsed().as_millis());
         }
+        let from = Instant::now();
         if command.is_empty() {
             assistant.speaker.say("Sorry, I didn't catch that.");
         } else {
@@ -372,8 +406,7 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
             }
         }
 
-        // Forget anything recorded while we were busy or talking.
-        ignore_until = Instant::now();
+        speaking = (from, Instant::now());
         spotter.reset();
     }
     Err("microphone stream ended".into())
