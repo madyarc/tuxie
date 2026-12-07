@@ -15,19 +15,42 @@ tuxie: Timer set for 5 minutes.
 
 ## What it can do
 
-| Say (after the wake word)              | What happens                               |
-|----------------------------------------|--------------------------------------------|
-| what time is it / what's the date      | Tells the time or date                     |
-| set a timer for two minutes            | Speaks and shows a notification when done |
-| what is twelve times four              | Simple maths (plus, minus, times, divided by) |
-| open terminal / files / downloads / firefox | Launches apps or opens folders        |
-| search for rust tutorials / who is ada lovelace | Opens a DuckDuckGo search          |
-| volume up / volume down / set volume to fifty / mute | Changes the volume (PipeWire or PulseAudio) |
-| how's my battery                       | Battery level and charging state           |
-| lock the screen / take a screenshot    | Desktop actions                            |
-| tell me a joke / hello / thank you     | Small talk                                 |
-| what can you do                        | Lists the commands                         |
-| goodbye / stop                         | Quits                                      |
+**Apps and windows.** Tuxie checks what's already open before launching anything.
+
+| Say (after the wake word) | What happens |
+|---|---|
+| open firefox / open the browser | Opens a **new tab** if Firefox is already running, otherwise starts it |
+| open spotify / terminal / text editor / calculator | Switches to the app if it's open, otherwise starts it. Works with anything in your app menu, including Flatpaks |
+| open a new terminal window | Always starts a new window |
+| open youtube / open github dot com | Opens the site in a new browser tab |
+| open downloads / documents / home folder | Opens the folder in the file manager |
+| switch to slack / go to youtube | Brings the app (or the window showing that page) to the front |
+| new tab | Opens a blank tab in your browser |
+| close firefox / close this window | Closes windows (apps still ask before discarding work) |
+| minimize this / maximize the window / make it full screen | Window sizing |
+| show the desktop | Minimizes everything (say it again to restore) |
+| what apps are open | Lists open apps |
+
+**Media, web and system**
+
+| Say | What happens |
+|---|---|
+| pause / play / next song / previous song | Controls whatever is playing (Spotify, Firefox, phone via KDE Connect…) |
+| what song is this | Title and artist |
+| search for rust tutorials / who is ada lovelace | DuckDuckGo search in a new tab |
+| play lofi beats on youtube | YouTube search |
+| volume up / set volume to fifty / mute | Volume (PipeWire or PulseAudio) |
+| brightness down / set brightness to thirty | Screen brightness |
+| turn off wifi / turn on bluetooth / am I connected | Network and Bluetooth |
+| how's my battery | Battery level and charging state |
+| lock the screen / take a screenshot / suspend | Desktop actions |
+| shut down / restart / log out | Asks "are you sure?" first; answer yes or no without the wake word |
+| what time is it / set a timer for two minutes / what is twelve times four | Time, timers, simple maths |
+| tell me a joke / what can you do | Small talk and help |
+| goodbye | Quits Tuxie |
+
+Window control and brightness use KDE Plasma's D-Bus interfaces. On other
+desktops, apps still launch, but switching, closing and listing windows aren't available.
 
 ## Setup
 
@@ -95,6 +118,8 @@ tuxie [OPTIONS]
       --mute              Print replies instead of speaking them
   -t, --text              Type commands instead of speaking (no mic needed)
   -v, --verbose           Show everything that is heard, as it is heard
+      --list-apps         Show the apps Tuxie can open
+      --list-windows      Show the windows Tuxie can see (KDE Plasma)
 ```
 
 You can say the wake word together with a command ("computer, open files"). You
@@ -117,8 +142,11 @@ arecord ──raw PCM──▶ Vosk recognizer ──text──▶ wake word? �
 ```
 
 - `src/audio.rs`: runs `arecord`/`pw-record` and reads 16 kHz mono samples from its pipe.
-- `src/main.rs`: command-line options, the recognition loop and wake word handling, and text mode.
-- `src/commands.rs`: maps text to an `Intent` and carries it out.
+- `src/main.rs`: command-line options, the recognition loop, wake word and yes/no handling, and text mode.
+- `src/commands.rs`: maps text to an `Intent` (pure and unit tested).
+- `src/actions.rs`: carries out intents. `open` decides between switching, a new tab, or launching.
+- `src/apps.rs`: finds installed apps from `.desktop` files and default-app settings.
+- `src/desktop.rs`: D-Bus: KWin window scripts, media players (MPRIS), brightness, logout/shutdown.
 - `src/speech.rs`: text-to-speech through `espeak-ng`, `espeak` or `spd-say`.
 - `src/util.rs`: helpers, including spoken-number parsing ("twenty five" → 25).
 
@@ -126,5 +154,5 @@ arecord ──raw PCM──▶ Vosk recognizer ──text──▶ wake word? �
 
 1. Add a variant to `Intent` in `src/commands.rs`.
 2. Match it in `parse()`, e.g. `if has("weather") { return Intent::Weather; }`.
-3. Handle it in `execute()`.
+3. Handle it in `Assistant::execute()` in `src/actions.rs`.
 4. Add a case to the tests, then run `cargo test`.

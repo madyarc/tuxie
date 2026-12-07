@@ -3,8 +3,11 @@
 //! Pipeline: microphone -> Vosk speech-to-text -> wake word check ->
 //! keyword-based command matching -> action + spoken reply.
 
+mod actions;
+mod apps;
 mod audio;
 mod commands;
+mod desktop;
 mod speech;
 mod util;
 
@@ -18,8 +21,9 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use vosk::{DecodingState, Model, Recognizer};
 
+use actions::{Assistant, Outcome};
 use audio::{Microphone, SAMPLE_RATE};
-use commands::Outcome;
+use commands::Intent;
 use speech::Speaker;
 
 #[derive(Parser, Debug)]
@@ -60,6 +64,14 @@ struct Args {
     /// Show everything that is heard, not just commands.
     #[arg(short, long)]
     verbose: bool,
+
+    /// List the installed apps Tuxie can open, then exit.
+    #[arg(long)]
+    list_apps: bool,
+
+    /// List the open windows Tuxie can see, then exit.
+    #[arg(long)]
+    list_windows: bool,
 }
 
 /// After saying only the wake word, how long to wait for the command.
@@ -69,12 +81,31 @@ const CHUNK_SAMPLES: usize = SAMPLE_RATE as usize / 10;
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    let speaker = Speaker::new(args.mute, args.voice.clone());
+    if args.list_apps {
+        let apps = apps::AppIndex::load();
+        for a in apps.all() {
+            println!("{:<40} {}", a.name, a.id);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if args.list_windows {
+        let desktop = desktop::Desktop::connect();
+        if !desktop.has_window_control() {
+            eprintln!("Window control needs KDE Plasma (KWin).");
+            return ExitCode::FAILURE;
+        }
+        for w in desktop.windows() {
+            let mark = if w.active { "*" } else { " " };
+            println!("{mark} {:<28} {}", w.desktop_file, w.caption);
+        }
+        return ExitCode::SUCCESS;
+    }
 
+    let mut assistant = Assistant::new(Speaker::new(args.mute, args.voice.clone()));
     let result = if args.text {
-        run_text(&speaker)
+        run_text(&mut assistant)
     } else {
-        run_voice(&args, &speaker)
+        run_voice(&args, &mut assistant)
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -85,10 +116,48 @@ fn main() -> ExitCode {
     }
 }
 
+/// Tracks a yes/no question between one utterance and the next.
+#[derive(Default)]
+struct Conversation {
+    pending: Option<Intent>,
+}
+
+enum Next {
+    Done,
+    /// Tuxie asked something; the reply doesn't need the wake word.
+    ExpectReply,
+    Quit,
+}
+
+impl Conversation {
+    fn handle(&mut self, assistant: &mut Assistant, text: &str) -> Next {
+        if let Some(intent) = self.pending.take() {
+            if commands::is_yes(text) {
+                return self.run(assistant, intent);
+            }
+            assistant.speaker.say("Okay, never mind.");
+            return Next::Done;
+        }
+        self.run(assistant, commands::parse(text))
+    }
+
+    fn run(&mut self, assistant: &mut Assistant, intent: Intent) -> Next {
+        match assistant.execute(intent) {
+            Outcome::Continue => Next::Done,
+            Outcome::Quit => Next::Quit,
+            Outcome::Confirm(intent) => {
+                self.pending = Some(intent);
+                Next::ExpectReply
+            }
+        }
+    }
+}
+
 /// Keyboard mode: handy for trying out commands without a microphone.
-fn run_text(speaker: &Speaker) -> Result<(), String> {
+fn run_text(assistant: &mut Assistant) -> Result<(), String> {
     println!("Text mode. Type a command (e.g. \"what time is it\"), or \"goodbye\" to quit.");
     let stdin = io::stdin();
+    let mut convo = Conversation::default();
     loop {
         print!("> ");
         io::stdout().flush().ok();
@@ -104,7 +173,7 @@ fn run_text(speaker: &Speaker) -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Outcome::Quit = commands::execute(commands::parse(&line), speaker) {
+        if let Next::Quit = convo.handle(assistant, &line) {
             return Ok(());
         }
     }
@@ -139,7 +208,7 @@ fn strip_wake_word<'a>(text: &'a str, wake: &str) -> Option<&'a str> {
     Some(text.get(end.min(text.len())..).unwrap_or("").trim())
 }
 
-fn run_voice(args: &Args, speaker: &Speaker) -> Result<(), String> {
+fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
     let model_path = find_model(args.model.as_ref())?;
     vosk::set_log_level(vosk::LogLevel::Error);
     println!("Loading speech model from {} ...", model_path.display());
@@ -172,7 +241,8 @@ fn run_voice(args: &Args, speaker: &Speaker) -> Result<(), String> {
             "Listening. Say \"{wake}\" followed by a command, e.g. \"{wake}, what time is it\"."
         );
     }
-    speaker.say("Tuxie is ready.");
+    assistant.speaker.say("Tuxie is ready.");
+    let mut convo = Conversation::default();
 
     let mut ignore_until = Instant::now();
     let mut awaiting_command_until: Option<Instant> = None;
@@ -212,7 +282,14 @@ fn run_voice(args: &Args, speaker: &Speaker) -> Result<(), String> {
         }
 
         let in_follow_up = awaiting_command_until.is_some_and(|t| Instant::now() < t);
-        let command = if args.no_wake_word || in_follow_up {
+        if !in_follow_up {
+            // An unanswered question ("shut down?") expires with the follow-up window.
+            convo.pending = None;
+        }
+        let command = if in_follow_up {
+            // The wake word is optional here: "yes" and "computer, yes" both work.
+            Some(strip_wake_word(&heard, &wake).unwrap_or(&heard))
+        } else if args.no_wake_word {
             Some(heard.as_str())
         } else {
             strip_wake_word(&heard, &wake)
@@ -227,10 +304,16 @@ fn run_voice(args: &Args, speaker: &Speaker) -> Result<(), String> {
         println!("you:  {heard}");
 
         if command.is_empty() {
-            speaker.say("Yes?");
+            assistant.speaker.say("Yes?");
             awaiting_command_until = Some(Instant::now() + FOLLOW_UP_WINDOW);
-        } else if let Outcome::Quit = commands::execute(commands::parse(command), speaker) {
-            return Ok(());
+        } else {
+            match convo.handle(assistant, command) {
+                Next::Done => {}
+                Next::ExpectReply => {
+                    awaiting_command_until = Some(Instant::now() + FOLLOW_UP_WINDOW)
+                }
+                Next::Quit => return Ok(()),
+            }
         }
 
         // Forget anything recorded while we were talking.
