@@ -39,7 +39,7 @@ impl Speaker {
 
     /// Prints and speaks `text`, blocking until speech has finished.
     pub fn say(&self, text: &str) {
-        println!("voxa: {text}");
+        println!("tuxie: {text}");
         let Some(backend) = self.backend else { return };
 
         let mut cmd = match backend {

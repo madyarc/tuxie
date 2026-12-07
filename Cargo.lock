@@ -404,6 +404,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxie"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "vosk",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -432,15 +441,6 @@ name = "vosk-sys"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73ab2937e19c7d32c1a077a4a220011cbbb2b6ab83bb35635ffb65a82b7e43f6"
-
-[[package]]
-name = "voxa"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "clap",
- "vosk",
-]
 
 [[package]]
 name = "wasm-bindgen"

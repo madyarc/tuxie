@@ -1,4 +1,4 @@
-# Voxa
+# Tuxie
 
 A small Siri-style voice assistant for Linux, written in Rust. It runs fully
 offline: speech recognition uses [Vosk](https://alphacephei.com/vosk/), and
@@ -6,11 +6,11 @@ commands are matched with plain keyword rules. There's no cloud service and no L
 
 ```
 you:  computer what time is it
-voxa: It's 8:26 PM.
+tuxie: It's 8:26 PM.
 you:  computer
-voxa: Yes?
+tuxie: Yes?
 you:  set a timer for five minutes
-voxa: Timer set for 5 minutes.
+tuxie: Timer set for 5 minutes.
 ```
 
 ## What it can do
@@ -47,13 +47,13 @@ cargo run --release
 ```
 
 `setup.sh` puts `libvosk.so` in `./vosk-lib` and the model in
-`~/.local/share/voxa/model`. The binary finds the library through an embedded
+`~/.local/share/tuxie/model`. The binary finds the library through an embedded
 rpath, so keep `vosk-lib` where it is (or set `VOSK_LIB_DIR` when building).
 
 ## Usage
 
 ```
-voxa [OPTIONS]
+tuxie [OPTIONS]
 
   -w, --wake-word <WORD>  Wake word [default: computer]
       --no-wake-word      Treat everything heard as a command
@@ -74,7 +74,7 @@ Tips:
 - For better accuracy, use a larger model from
   <https://alphacephei.com/vosk/models> (e.g. `vosk-model-en-us-0.22-lgraph`)
   and pass it with `--model`. Models for other languages work too.
-- Headphones stop Voxa from hearing itself. It already ignores audio
+- Headphones stop Tuxie from hearing itself. It already ignores audio
   recorded while it is talking.
 
 ## How it works

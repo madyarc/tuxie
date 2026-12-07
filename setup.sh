@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Downloads the Vosk speech library (into ./vosk-lib) and a small English
-# speech model (into ~/.local/share/voxa/model). Run once before `cargo build`.
+# speech model (into ~/.local/share/tuxie/model). Run once before `cargo build`.
 set -euo pipefail
 
 VOSK_VERSION=0.3.45
 MODEL=vosk-model-small-en-us-0.15
 HERE="$(cd "$(dirname "$0")" && pwd)"
-MODEL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/voxa/model"
+MODEL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tuxie/model"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

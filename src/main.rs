@@ -1,4 +1,4 @@
-//! Voxa: a small offline voice assistant for Linux.
+//! Tuxie: a small offline voice assistant for Linux.
 //!
 //! Pipeline: microphone -> Vosk speech-to-text -> wake word check ->
 //! keyword-based command matching -> action + spoken reply.
@@ -29,11 +29,11 @@ use speech::Speaker;
 )]
 struct Args {
     /// Path to an unpacked Vosk model directory.
-    /// Defaults to $VOXA_MODEL, then ./model, then ~/.local/share/voxa/model.
+    /// Defaults to $TUXIE_MODEL, then ./model, then ~/.local/share/tuxie/model.
     #[arg(short, long)]
     model: Option<PathBuf>,
 
-    /// Word or phrase that gets Voxa's attention.
+    /// Word or phrase that gets Tuxie's attention.
     #[arg(short, long, default_value = "computer")]
     wake_word: String,
 
@@ -115,17 +115,17 @@ fn find_model(explicit: Option<&PathBuf>) -> Result<PathBuf, String> {
         return Ok(p.clone());
     }
     let mut candidates = Vec::new();
-    if let Some(p) = std::env::var_os("VOXA_MODEL") {
+    if let Some(p) = std::env::var_os("TUXIE_MODEL") {
         candidates.push(PathBuf::from(p));
     }
     candidates.push(PathBuf::from("model"));
     if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(home).join(".local/share/voxa/model"));
+        candidates.push(PathBuf::from(home).join(".local/share/tuxie/model"));
     }
     candidates.into_iter().find(|p| p.is_dir()).ok_or_else(|| {
         "no speech model found. Download one (e.g. vosk-model-small-en-us-0.15) from \
          https://alphacephei.com/vosk/models, unzip it, and pass its folder with --model, \
-         or place it at ~/.local/share/voxa/model"
+         or place it at ~/.local/share/tuxie/model"
             .to_string()
     })
 }
@@ -150,7 +150,7 @@ fn run_voice(args: &Args, speaker: &Speaker) -> Result<(), String> {
 
     // Read the microphone on its own thread so audio keeps flowing while we
     // speak. Each chunk is timestamped, which lets us drop whatever the mic
-    // picked up while Voxa itself was talking.
+    // picked up while Tuxie itself was talking.
     let mut mic = Microphone::open(args.device.as_deref()).map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::sync_channel::<(Instant, Vec<i16>)>(100);
     thread::spawn(move || loop {
@@ -172,7 +172,7 @@ fn run_voice(args: &Args, speaker: &Speaker) -> Result<(), String> {
             "Listening. Say \"{wake}\" followed by a command, e.g. \"{wake}, what time is it\"."
         );
     }
-    speaker.say("Voxa is ready.");
+    speaker.say("Tuxie is ready.");
 
     let mut ignore_until = Instant::now();
     let mut awaiting_command_until: Option<Instant> = None;

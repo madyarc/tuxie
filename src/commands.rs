@@ -284,7 +284,9 @@ pub fn execute(intent: Intent, speaker: &Speaker) -> Outcome {
         Intent::Help => say(HELP),
         Intent::Greeting => say("Hello! What can I do for you?"),
         Intent::HowAreYou => say("I'm running smoothly, thanks for asking."),
-        Intent::Name => say("I'm Voxa, a small voice assistant running entirely on your computer."),
+        Intent::Name => {
+            say("I'm Tuxie, a small voice assistant running entirely on your computer.")
+        }
         Intent::Thanks => say("You're welcome."),
         Intent::Time => say(&format!("It's {}.", Local::now().format("%-I:%M %p"))),
         Intent::Date => {
@@ -306,7 +308,7 @@ pub fn execute(intent: Intent, speaker: &Speaker) -> Outcome {
                     "notify-send",
                     &[
                         "-a",
-                        "Voxa",
+                        "Tuxie",
                         "Timer finished",
                         &format!("Your {spoken} timer is done."),
                     ],
