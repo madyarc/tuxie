@@ -83,8 +83,14 @@ fn main() -> ExitCode {
     let args = Args::parse();
     if args.list_apps {
         let apps = apps::AppIndex::load();
-        for a in apps.all() {
-            println!("{:<40} {}", a.name, a.id);
+        let mut list: Vec<_> = apps.all().iter().collect();
+        list.sort_by_key(|a| a.name.to_lowercase());
+        let mut out = io::stdout().lock();
+        for a in list {
+            // Stop quietly if the reader goes away (e.g. `tuxie --list-apps | head`).
+            if writeln!(out, "{:<40} {}", a.name, a.id).is_err() {
+                break;
+            }
         }
         return ExitCode::SUCCESS;
     }
@@ -94,9 +100,12 @@ fn main() -> ExitCode {
             eprintln!("Window control needs KDE Plasma (KWin).");
             return ExitCode::FAILURE;
         }
+        let mut out = io::stdout().lock();
         for w in desktop.windows() {
             let mark = if w.active { "*" } else { " " };
-            println!("{mark} {:<28} {}", w.desktop_file, w.caption);
+            if writeln!(out, "{mark} {:<28} {}", w.desktop_file, w.caption).is_err() {
+                break;
+            }
         }
         return ExitCode::SUCCESS;
     }
