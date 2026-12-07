@@ -3,7 +3,8 @@
 # that listens for the wake word (into ~/.local/share/tuxie/model), and the
 # Whisper model that transcribes commands (into ~/.local/share/tuxie/whisper),
 # and the Qwen 3 language model that understands free-form commands (into
-# ~/.local/share/tuxie/brain). Run once before `cargo build`.
+# ~/.local/share/tuxie/brain), and a Piper voice for speech (into
+# ~/.local/share/tuxie/voice). Run once before `cargo build`.
 #
 # To use a different Whisper model, set WHISPER_REPO to any Hugging Face
 # Whisper repo with model.safetensors, e.g.:
@@ -20,6 +21,9 @@ WHISPER_DIR="$HOME/.local/share/tuxie/whisper"
 BRAIN_REPO="${BRAIN_REPO:-unsloth/Qwen3-1.7B-GGUF}"
 BRAIN_FILE="${BRAIN_FILE:-Qwen3-1.7B-Q4_K_M.gguf}"
 BRAIN_DIR="$HOME/.local/share/tuxie/brain"
+# Piper voice for speech; browse others at https://huggingface.co/rhasspy/piper-voices
+VOICE_PATH="${VOICE_PATH:-en/en_US/lessac/medium/en_US-lessac-medium}"
+VOICE_DIR="$HOME/.local/share/tuxie/voice"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -72,6 +76,18 @@ else
   mkdir -p "$(dirname "$BRAIN_DIR")"
   mv "$TMP/brain" "$BRAIN_DIR"
   echo "$BRAIN_REPO $BRAIN_FILE" > "$BRAIN_DIR/SOURCE"
+fi
+
+if [[ -f "$VOICE_DIR/voice.onnx" ]]; then
+  echo "Voice already present in $VOICE_DIR"
+else
+  echo "Downloading Piper voice $VOICE_PATH (~60 MB)..."
+  mkdir -p "$TMP/voice"
+  curl -fL --progress-bar -o "$TMP/voice/voice.onnx" "https://huggingface.co/rhasspy/piper-voices/resolve/main/$VOICE_PATH.onnx"
+  curl -fL --progress-bar -o "$TMP/voice/voice.onnx.json" "https://huggingface.co/rhasspy/piper-voices/resolve/main/$VOICE_PATH.onnx.json"
+  mkdir -p "$(dirname "$VOICE_DIR")"
+  mv "$TMP/voice" "$VOICE_DIR"
+  echo "rhasspy/piper-voices $VOICE_PATH" > "$VOICE_DIR/SOURCE"
 fi
 
 missing=()

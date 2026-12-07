@@ -8,6 +8,7 @@ mod apps;
 mod audio;
 mod commands;
 mod desktop;
+mod piper;
 mod power;
 mod router;
 mod speech;
@@ -59,6 +60,15 @@ struct Args {
     /// Print replies instead of speaking them.
     #[arg(long)]
     mute: bool,
+
+    /// Piper voice folder (voice.onnx, voice.onnx.json) for natural speech.
+    /// Defaults to $TUXIE_VOICE, then ~/.local/share/tuxie/voice.
+    #[arg(long)]
+    piper_voice: Option<PathBuf>,
+
+    /// Speak with espeak even if a Piper voice is installed.
+    #[arg(long)]
+    espeak: bool,
 
     /// Voice for espeak-ng / espeak (e.g. "en-us", "en-gb", "en-us+f3").
     #[arg(long, default_value = "en-us")]
@@ -182,6 +192,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let piper_dir = if args.espeak {
+        None
+    } else {
+        find_piper_voice(args.piper_voice.as_ref())
+    };
     let mut assistant = Assistant::new(Speaker::new(
         args.mute,
         speech::Voice {
@@ -189,6 +204,7 @@ fn main() -> ExitCode {
             rate: args.rate,
             word_gap: args.word_gap,
         },
+        piper_dir.as_deref(),
     ));
     let router = match find_router(args.router.as_ref()) {
         Some(dir) => {
@@ -345,6 +361,10 @@ fn find_model(explicit: Option<&PathBuf>) -> Result<PathBuf, String> {
 
 fn find_router(explicit: Option<&PathBuf>) -> Option<PathBuf> {
     find_model_dir(explicit, "TUXIE_ROUTER", "brain", "model.gguf")
+}
+
+fn find_piper_voice(explicit: Option<&PathBuf>) -> Option<PathBuf> {
+    find_model_dir(explicit, "TUXIE_VOICE", "voice", "voice.onnx")
 }
 
 fn find_whisper(explicit: Option<&PathBuf>) -> Option<PathBuf> {

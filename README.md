@@ -76,7 +76,7 @@ curl https://sh.rustup.rs -sSf | sh
 ```
 
 Then download the Vosk library and the three models (Vosk wake word ~40 MB,
-Whisper ~320 MB, Qwen 3 ~1.1 GB), then build. The first build compiles
+Whisper ~320 MB, Qwen 3 ~1.1 GB, Piper voice ~60 MB), then build. The first build compiles
 llama.cpp and takes a few minutes:
 
 ```sh
@@ -155,14 +155,21 @@ Tips:
 
 ### Voice
 
-Tuxie speaks with espeak-ng. Defaults: `--voice en-us --rate 150 --word-gap 3`
-(US English, 150 words per minute, 30 ms between words so they don't run
-together). To try others, listen first, then pass the options to `tuxie` (for
-the service, add them to `ExecStart` in `~/.config/systemd/user/tuxie.service`):
+Tuxie speaks with a [Piper](https://github.com/rhasspy/piper) neural voice
+(`en_US-lessac-medium`, ~60 MB, in `~/.local/share/tuxie/voice`), run in pure
+Rust by [tract](https://github.com/sonos/tract); espeak-ng supplies the
+phonemes. Replies are generated a sentence at a time while earlier sentences
+play, so the wait is about the length of the first sentence (0.2 s for "Yes?").
+
+To use another voice, download its `.onnx` and `.onnx.json` from
+[piper-voices](https://huggingface.co/rhasspy/piper-voices) as `voice.onnx` and
+`voice.onnx.json` into a folder and pass it with `--piper-voice` (or replace the
+default folder). With `--espeak`, or without a voice, Tuxie uses espeak-ng,
+tuned with `--voice en-us --rate 150 --word-gap 3` (words per minute, and 10 ms
+units between words):
 
 ```sh
 espeak-ng -v en-us -s 140 -g 5 "The CPU is at 57 degrees Celsius. That's normal."
-espeak-ng --voices=en    # list voices; variants like en-us+f3 change the timbre
 ```
 
 ## How it works
@@ -188,7 +195,8 @@ heavy to run continuously.
 - `src/actions.rs`: carries out intents. `open` decides between switching, a new tab, or launching.
 - `src/apps.rs`: finds installed apps from `.desktop` files and default-app settings.
 - `src/desktop.rs`: D-Bus: KWin window scripts, media players (MPRIS), brightness, logout/shutdown.
-- `src/speech.rs`: text-to-speech through `espeak-ng`, `espeak` or `spd-say`.
+- `src/speech.rs`: text-to-speech: the Piper voice, or `espeak-ng`, `espeak` or `spd-say`.
+- `src/piper.rs`: Piper voice synthesis with tract.
 - `src/power.rs`: power profiles over D-Bus and charger state.
 - `src/weather.rs`: weather lookups with Open-Meteo, through `curl`.
 - `src/router.rs`: the language-model fallback (see below).
