@@ -1,0 +1,19 @@
+# Starts Tuxie when you log in to your desktop.
+# Install: see "Start automatically at login" in README.md
+[Unit]
+Description=Tuxie offline voice assistant
+After=graphical-session.target pipewire.service
+PartOf=graphical-session.target
+# Do nothing until `cargo install --path .` has put the binary in place.
+ConditionPathExists=%h/.cargo/bin/tuxie
+# Stop retrying if it keeps crashing (e.g. no microphone).
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+ExecStart=%h/.cargo/bin/tuxie
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

@@ -50,6 +50,38 @@ cargo run --release
 `~/.local/share/tuxie/model`. The binary finds the library through an embedded
 rpath, so keep `vosk-lib` where it is (or set `VOSK_LIB_DIR` when building).
 
+## Start automatically at login
+
+`tuxie.service` is a systemd user service that starts Tuxie with your desktop
+session and restarts it if it crashes. It expects the binary at
+`~/.cargo/bin/tuxie`, which is where `cargo install --path .` puts it.
+
+```sh
+cargo install --path .
+mkdir -p ~/.config/systemd/user
+cp tuxie.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now tuxie
+```
+
+Managing it:
+
+```sh
+systemctl --user status tuxie       # is it running?
+journalctl --user -u tuxie -f       # what it hears and says
+systemctl --user restart tuxie      # after reinstalling
+systemctl --user disable --now tuxie  # turn autostart off
+```
+
+To change options (wake word, voice, ...), run `systemctl --user edit tuxie`
+and override the command:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=%h/.cargo/bin/tuxie --wake-word "hey linux"
+```
+
 ## Usage
 
 ```
