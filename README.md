@@ -45,7 +45,8 @@ tuxie: Timer set for 5 minutes.
 | how's my battery | Battery level and charging state |
 | lock the screen / take a screenshot / suspend | Desktop actions |
 | shut down / restart / log out | Asks "are you sure?" first; answer yes or no without the wake word |
-| what time is it / set a timer for two minutes / what is twelve times four | Time, timers, simple maths |
+| set a timer for two minutes / set a reminder for ten minutes / remind me to call mom in an hour | Timers and reminders (spoken + notification) |
+| what time is it / what is twelve times four | Time and simple maths |
 | tell me a joke / what can you do | Small talk and help |
 | goodbye | Quits Tuxie |
 

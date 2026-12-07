@@ -49,9 +49,11 @@ pub enum Intent {
     Time,
     Date,
     Joke,
+    /// A countdown. With `reminder`, says what to do when it ends.
     Timer {
         seconds: u64,
         spoken: String,
+        reminder: Option<String>,
     },
     Math {
         a: f64,
@@ -343,9 +345,22 @@ pub fn parse(text: &str) -> Intent {
             return Intent::Bluetooth(on);
         }
     }
-    if has("timer") || s.starts_with("remind me in") || s.starts_with("wake me in") {
+    // "remainder" is how the speech model often hears "reminder".
+    if has_any(&[
+        "timer",
+        "reminder",
+        "remainder",
+        "remind",
+        "alarm",
+        "wake",
+        "countdown",
+    ]) {
         if let Some((seconds, spoken)) = parse_duration(&words) {
-            return Intent::Timer { seconds, spoken };
+            return Intent::Timer {
+                seconds,
+                spoken,
+                reminder: reminder_text(&s),
+            };
         }
     }
 
@@ -555,6 +570,24 @@ fn parse_brightness(words: &[&str]) -> Option<Level> {
     })
 }
 
+/// The task in "remind me to call mom in ten minutes" -> "call mom".
+fn reminder_text(s: &str) -> Option<String> {
+    let (_, rest) = s.split_once(" to ")?;
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    // "set a timer to five minutes" has no task.
+    if parse_number(&words).is_some() {
+        return None;
+    }
+    // Cut off a trailing duration: "... in ten minutes", "... after an hour".
+    let end = (0..words.len())
+        .find(|&i| {
+            matches!(words[i], "in" | "after" | "for") && parse_number(&words[i + 1..]).is_some()
+        })
+        .unwrap_or(words.len());
+    let task = words[..end].join(" ");
+    (!task.is_empty()).then_some(task)
+}
+
 /// Finds "<number> <unit>" pairs, e.g. "one minute and thirty seconds".
 fn parse_duration(words: &[&str]) -> Option<(u64, String)> {
     let mut total = 0u64;
@@ -759,26 +792,49 @@ mod tests {
 
     #[test]
     fn timers() {
+        let timer = |seconds, spoken: &str, reminder: Option<&str>| Intent::Timer {
+            seconds,
+            spoken: spoken.into(),
+            reminder: reminder.map(Into::into),
+        };
         assert_eq!(
             parse("set a timer for five minutes"),
-            Intent::Timer {
-                seconds: 300,
-                spoken: "5 minutes".into()
-            }
+            timer(300, "5 minutes", None)
         );
         assert_eq!(
             parse("set a timer for one minute and thirty seconds"),
-            Intent::Timer {
-                seconds: 90,
-                spoken: "1 minute and 30 seconds".into()
-            }
+            timer(90, "1 minute and 30 seconds", None)
+        );
+        assert_eq!(parse("remind me in an hour"), timer(3600, "1 hour", None));
+        assert_eq!(
+            parse("set a reminder for 10 mins"),
+            timer(600, "10 mins", None)
+        );
+        // Real transcripts from the speech model:
+        assert_eq!(
+            parse("said the remainder for ten minutes"),
+            timer(600, "10 minutes", None)
         );
         assert_eq!(
-            parse("remind me in an hour"),
-            Intent::Timer {
-                seconds: 3600,
-                spoken: "1 hour".into()
-            }
+            parse("set an alarm for five minutes"),
+            timer(300, "5 minutes", None)
+        );
+        assert_eq!(
+            parse("wake me up after five minutes"),
+            timer(300, "5 minutes", None)
+        );
+        // Reminders with a task:
+        assert_eq!(
+            parse("remind me to call mom in ten minutes"),
+            timer(600, "10 minutes", Some("call mom"))
+        );
+        assert_eq!(
+            parse("set a reminder for twenty minutes to check the oven"),
+            timer(1200, "20 minutes", Some("check the oven"))
+        );
+        assert_eq!(
+            parse("set a timer to five minutes"),
+            timer(300, "5 minutes", None)
         );
     }
 

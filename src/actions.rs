@@ -86,13 +86,28 @@ impl Assistant {
                     .unwrap_or(0);
                 self.say(JOKES[n as usize % JOKES.len()]);
             }
-            Intent::Timer { seconds, spoken } => {
-                self.say(&format!("Timer set for {spoken}."));
+            Intent::Timer {
+                seconds,
+                spoken,
+                reminder,
+            } => {
+                let (title, msg) = match &reminder {
+                    Some(task) => {
+                        self.say(&format!("Okay, I'll remind you to {task} in {spoken}."));
+                        ("Reminder", format!("Reminder: {task}."))
+                    }
+                    None => {
+                        self.say(&format!("Timer set for {spoken}."));
+                        ("Timer finished", format!("Your {spoken} timer is done."))
+                    }
+                };
                 let speaker = self.speaker.clone();
                 thread::spawn(move || {
                     thread::sleep(Duration::from_secs(seconds));
-                    let msg = format!("Your {spoken} timer is done.");
-                    spawn_detached("notify-send", &["-a", "Tuxie", "Timer finished", &msg]);
+                    spawn_detached(
+                        "notify-send",
+                        &["-a", "Tuxie", "-u", "critical", title, &msg],
+                    );
                     speaker.say(&msg);
                 });
             }
