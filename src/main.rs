@@ -9,6 +9,7 @@ mod audio;
 mod commands;
 mod desktop;
 mod speech;
+mod stt;
 mod util;
 
 use std::io::{self, BufRead, Write};
@@ -25,6 +26,7 @@ use actions::{Assistant, Outcome};
 use audio::{Microphone, SAMPLE_RATE};
 use commands::Intent;
 use speech::Speaker;
+use stt::{TimedWord, Transcriber, VoskTranscriber};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -76,6 +78,8 @@ struct Args {
 
 /// After saying only the wake word, how long to wait for the command.
 const FOLLOW_UP_WINDOW: Duration = Duration::from_secs(8);
+/// Longest stretch of speech kept while waiting for a pause (30 s).
+const MAX_UTTERANCE_SAMPLES: usize = SAMPLE_RATE as usize * 30;
 /// 100 ms of audio per chunk.
 const CHUNK_SAMPLES: usize = SAMPLE_RATE as usize / 10;
 
@@ -223,8 +227,17 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
     println!("Loading speech model from {} ...", model_path.display());
     let model = Model::new(model_path.to_string_lossy())
         .ok_or_else(|| format!("failed to load the Vosk model at {}", model_path.display()))?;
-    let mut recognizer = Recognizer::new(&model, SAMPLE_RATE as f32)
+    let wake = args.wake_word.to_lowercase();
+
+    // Stage 1 runs all the time and only has to spot the wake word.
+    // (A wake-word-only grammar would be cheaper, but it mistakes other
+    // speech for the wake word far too often.)
+    let mut spotter = Recognizer::new(&model, SAMPLE_RATE as f32)
         .ok_or("failed to create the speech recognizer")?;
+    spotter.set_words(true);
+    // Stage 2 transcribes just the command.
+    let mut transcriber: Box<dyn Transcriber> =
+        Box::new(VoskTranscriber::new(&model).ok_or("failed to create the speech recognizer")?);
 
     // Read the microphone on its own thread so audio keeps flowing while we
     // speak. Each chunk is timestamped, which lets us drop whatever the mic
@@ -242,7 +255,6 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
         }
     });
 
-    let wake = args.wake_word.to_lowercase();
     if args.no_wake_word {
         println!("Listening. Just say a command, e.g. \"what time is it\". Press Ctrl+C to quit.");
     } else {
@@ -255,39 +267,50 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
 
     let mut ignore_until = Instant::now();
     let mut awaiting_command_until: Option<Instant> = None;
-    let mut last_partial = String::new();
+    // Everything heard since the last pause, so the command can be cut out of it.
+    let mut utterance: Vec<i16> = Vec::new();
+    // Vosk's word times count from when it started, even across resets, so
+    // track where the current utterance begins on that clock.
+    let mut fed_samples = 0usize;
+    let mut utterance_offset = 0.0f32;
 
     for (at, chunk) in rx {
         if at < ignore_until {
             continue;
         }
-        let state = recognizer
+        if utterance.is_empty() {
+            utterance_offset = fed_samples as f32 / SAMPLE_RATE as f32;
+        }
+        utterance.extend_from_slice(&chunk);
+        fed_samples += chunk.len();
+        let state = spotter
             .accept_waveform(&chunk)
             .map_err(|e| format!("recognition failed: {e:?}"))?;
-
         if state != DecodingState::Finalized {
-            if args.verbose {
-                let partial = recognizer.partial_result().partial.to_string();
-                if !partial.is_empty() && partial != last_partial {
-                    print!("\r\x1b[2K  … {partial}");
-                    io::stdout().flush().ok();
-                    last_partial = partial;
-                }
+            if utterance.len() > MAX_UTTERANCE_SAMPLES {
+                // Endless noise without a pause: start over rather than grow forever.
+                spotter.reset();
+                utterance.clear();
             }
             continue;
         }
 
-        let heard = recognizer
+        let words: Vec<TimedWord> = spotter
             .result()
             .single()
-            .map(|r| r.text.to_string())
+            .map(|r| {
+                r.result
+                    .iter()
+                    .map(|w| TimedWord {
+                        word: w.word.to_string(),
+                        start: w.start - utterance_offset,
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        if args.verbose && !last_partial.is_empty() {
-            print!("\r\x1b[2K");
-        }
-        last_partial.clear();
-        if heard.is_empty() {
-            continue;
+        let audio = std::mem::take(&mut utterance);
+        if words.is_empty() {
+            continue; // silence or noise
         }
 
         let in_follow_up = awaiting_command_until.is_some_and(|t| Instant::now() < t);
@@ -295,28 +318,52 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
             // An unanswered question ("shut down?") expires with the follow-up window.
             convo.pending = None;
         }
-        let command = if in_follow_up {
-            // The wake word is optional here: "yes" and "computer, yes" both work.
-            Some(strip_wake_word(&heard, &wake).unwrap_or(&heard))
-        } else if args.no_wake_word {
-            Some(heard.as_str())
-        } else {
-            strip_wake_word(&heard, &wake)
-        };
-        let Some(command) = command else {
-            if args.verbose {
-                println!("  (heard: {heard})");
+        let wake_required = !(in_follow_up || args.no_wake_word);
+        let start = match (stt::find_wake(&words, &wake), wake_required) {
+            (
+                Some(stt::Wake {
+                    followed: false, ..
+                }),
+                _,
+            ) => {
+                // Just the wake word: ask for the command.
+                if args.verbose {
+                    println!("you:  {wake}");
+                }
+                assistant.speaker.say("Yes?");
+                awaiting_command_until = Some(Instant::now() + FOLLOW_UP_WINDOW);
+                ignore_until = Instant::now();
+                spotter.reset();
+                continue;
             }
-            continue;
+            // Start a little before the wake word, so an imprecise timestamp
+            // can't clip the command; the wake word is removed from the text.
+            (Some(w), _) => stt::sample_at(w.start - 0.2, audio.len()),
+            (None, false) => 0,
+            (None, true) => {
+                if args.verbose {
+                    let heard: Vec<&str> = words.iter().map(|w| w.word.as_str()).collect();
+                    println!("  (heard without the wake word: {})", heard.join(" "));
+                }
+                continue;
+            }
         };
         awaiting_command_until = None;
-        println!("you:  {heard}");
 
+        let started = Instant::now();
+        let text = transcriber.transcribe(&audio[start..]);
+        let command = strip_wake_word(&text, &wake)
+            .unwrap_or(&text)
+            .trim()
+            .to_string();
+        if args.verbose {
+            println!("  (transcribed in {} ms)", started.elapsed().as_millis());
+        }
         if command.is_empty() {
-            assistant.speaker.say("Yes?");
-            awaiting_command_until = Some(Instant::now() + FOLLOW_UP_WINDOW);
+            assistant.speaker.say("Sorry, I didn't catch that.");
         } else {
-            match convo.handle(assistant, command) {
+            println!("you:  {command}");
+            match convo.handle(assistant, &command) {
                 Next::Done => {}
                 Next::ExpectReply => {
                     awaiting_command_until = Some(Instant::now() + FOLLOW_UP_WINDOW)
@@ -325,9 +372,9 @@ fn run_voice(args: &Args, assistant: &mut Assistant) -> Result<(), String> {
             }
         }
 
-        // Forget anything recorded while we were talking.
+        // Forget anything recorded while we were busy or talking.
         ignore_until = Instant::now();
-        recognizer.reset();
+        spotter.reset();
     }
     Err("microphone stream ended".into())
 }
