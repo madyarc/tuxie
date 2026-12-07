@@ -137,8 +137,8 @@ Tips:
 ## How it works
 
 ```
-arecord ──raw PCM──▶ Vosk recognizer ──text──▶ wake word? ──▶ commands::parse ──▶ commands::execute
- (audio.rs)            (main.rs)                (main.rs)       (Intent enum)       (+ speech.rs TTS)
+arecord ──raw PCM──▶ Vosk recognizer ──text──▶ wake word? ──▶ commands::parse ──▶ actions::execute
+ (audio.rs)            (main.rs)                (main.rs)       (Intent enum)       (apps, desktop, speech)
 ```
 
 - `src/audio.rs`: runs `arecord`/`pw-record` and reads 16 kHz mono samples from its pipe.
