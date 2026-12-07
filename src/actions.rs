@@ -12,6 +12,7 @@ use crate::commands::{Intent, Level, Op, Target, Volume};
 use crate::desktop::{Desktop, MediaCommand, PowerAction, Window, WindowAction};
 use crate::power;
 use crate::speech::Speaker;
+use crate::sysinfo;
 use crate::util::{in_path, run_quiet, spawn_detached, speak_number};
 use crate::weather;
 
@@ -34,7 +35,7 @@ pub struct Assistant {
 
 const HELP: &str = "I can open, switch between and close apps, open websites in new tabs, \
 search the web or YouTube, tell the weather, control music, change the volume or brightness, \
-turn Wi-Fi and Bluetooth on or off, switch power profiles, set timers, do simple maths, tell the time, \
+turn Wi-Fi and Bluetooth on or off, switch power profiles, report temperatures, memory and disk space, set timers, do simple maths, tell the time, \
 lock, suspend or shut down the computer, and tell jokes. Say goodbye to stop me.";
 
 const JOKES: &[&str] = &[
@@ -213,6 +214,7 @@ impl Assistant {
                 }
             }
             Intent::Battery => self.say(&battery_status()),
+            Intent::SystemInfo(topic) => self.say(&sysinfo::report(topic)),
             Intent::PowerProfile(None) => match power::active_profile() {
                 Ok(p) => self.say(&format!("You're in {} mode.", p.spoken())),
                 Err(e) => {

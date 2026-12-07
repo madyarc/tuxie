@@ -46,6 +46,7 @@ tuxie: Timer set for 5 minutes.
 | brightness down / set brightness to thirty | Screen brightness |
 | turn off wifi / turn on bluetooth / am I connected | Network and Bluetooth |
 | how's my battery / is it charging / is the charger plugged in | Battery level, charger and power profile |
+| how hot is my CPU / how much memory am I using / how much disk space is left / how long has it been on / how fast are the fans | System information |
 | what's the power profile / switch to power saver / performance mode / balanced mode | Power profiles (power-profiles-daemon or Fedora's tuned-ppd, over D-Bus) |
 | lock the screen / take a screenshot / suspend | Desktop actions |
 | shut down / restart / log out | Asks "are you sure?" first; answer yes or no without the wake word |
@@ -66,15 +67,17 @@ desktops, apps still launch, but switching, closing and listing windows aren't a
 ## Setup
 
 Requirements: Rust (via [rustup](https://rustup.rs)), `arecord` (alsa-utils) or
-`pw-record`, and `espeak-ng` for speech output. On Fedora:
+`pw-record`, `espeak-ng` for speech output, and CMake, a C++ compiler and clang
+to compile llama.cpp from source. On Fedora:
 
 ```sh
-sudo dnf install alsa-utils espeak-ng
+sudo dnf install alsa-utils espeak-ng cmake gcc-c++ clang
 curl https://sh.rustup.rs -sSf | sh
 ```
 
-Then download the Vosk library, the Vosk wake-word model (~40 MB) and the
-Whisper command model, then build:
+Then download the Vosk library and the three models (Vosk wake word ~40 MB,
+Whisper ~320 MB, Qwen 3 ~1.1 GB), then build. The first build compiles
+llama.cpp and takes a few minutes:
 
 ```sh
 ./setup.sh
@@ -82,10 +85,12 @@ cargo run --release
 ```
 
 `setup.sh` puts `libvosk.so` in `./vosk-lib`, the Vosk model in
-`~/.local/share/tuxie/model` and the Whisper model in
-`~/.local/share/tuxie/whisper`. The binary finds the library through an embedded
+`~/.local/share/tuxie/model`, the Whisper model in
+`~/.local/share/tuxie/whisper` and the language model in
+`~/.local/share/tuxie/brain`. The binary finds the library through an embedded
 rpath, so keep `vosk-lib` where it is (or set `VOSK_LIB_DIR` when building).
-Without a Whisper model, Tuxie still works, using Vosk for commands too.
+Without a Whisper model, Tuxie still works, using Vosk for commands too;
+without the language model, it understands only the built-in phrasings.
 
 ## Start automatically at login
 
@@ -151,8 +156,11 @@ Tips:
 ## How it works
 
 ```
-arecord ──PCM──▶ Vosk (always on) ──"computer"?──▶ Whisper (just the command) ──▶ commands::parse ──▶ actions::execute
- (audio.rs)        (main.rs)                         (whisper.rs)                  (Intent enum)       (apps, desktop, speech)
+arecord ──PCM──▶ Vosk (always on) ──"computer"?──▶ Whisper (just the command) ──▶ rules ──▶ actions::execute
+ (audio.rs)        (main.rs)                         (whisper.rs)                 (commands.rs)  (apps, desktop, speech)
+                                                                                    │ not recognised
+                                                                                    ▼
+                                                                            Qwen 3 (router.rs) ──▶ actions, or a web search
 ```
 
 Vosk is small enough to run all the time but makes many mistakes, so it only
@@ -171,25 +179,27 @@ heavy to run continuously.
 - `src/speech.rs`: text-to-speech through `espeak-ng`, `espeak` or `spd-say`.
 - `src/power.rs`: power profiles over D-Bus and charger state.
 - `src/weather.rs`: weather lookups with Open-Meteo, through `curl`.
-- `src/router.rs`: experimental FunctionGemma fallback (see below).
+- `src/router.rs`: the language-model fallback (see below).
+- `src/sysinfo.rs`: temperatures, CPU load, memory, disk, uptime and fans.
 - `src/util.rs`: helpers, including spoken-number parsing ("twenty five" → 25).
 
-### Experimental: FunctionGemma fallback
+### Understanding free-form commands
 
-When the rules don't recognise a sentence, Tuxie can ask Google's
-[FunctionGemma 270M](https://huggingface.co/google/functiongemma-270m-it) which
-action to take. It is **off by default**: untrained for Tuxie, it often picks
-the wrong action (in testing, "kill firefox" became "shut down") and takes
-4-12 s on a laptop CPU. Google recommends fine-tuning it first. To try it:
+Fixed rules in `commands.rs` handle common phrasings instantly. Anything they
+don't recognise goes to a small language model, Qwen 3 1.7B (4-bit), run by
+[llama.cpp](https://github.com/ggml-org/llama.cpp) compiled from source. It
+sees a compact list of Tuxie's commands and some examples, and answers with
+lines like `info(cpu_temperature)` or `weather(Boston, tomorrow)`, which
+`router.rs` checks and turns into intents. On this laptop (i7-1165G7) it takes
+about 0.5 s and ~1.1 GB, most of it the model file mapped from disk.
 
-```sh
-mkdir -p ~/.local/share/tuxie/functiongemma && cd ~/.local/share/tuxie/functiongemma
-for f in config.json tokenizer.json model.safetensors; do
-  curl -fLO https://huggingface.co/unsloth/functiongemma-270m-it/resolve/main/$f
-done
-tuxie --route "turn the music up a bit"           # see what it picks
-tuxie --router ~/.local/share/tuxie/functiongemma  # use it as the fallback
-```
+It can only choose from the listed commands, and shutting down, restarting,
+sleeping, logging out and locking also need the matching word in what you
+said ("kill firefox" can never shut the computer down). If it finds no
+command, the sentence goes to a web search.
+
+To see what it makes of a sentence: `tuxie --route "is my laptop overheating"`
+(or `--route -` to read one sentence per line).
 
 ### Adding a command
 

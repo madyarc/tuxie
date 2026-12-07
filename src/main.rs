@@ -12,6 +12,7 @@ mod power;
 mod router;
 mod speech;
 mod stt;
+mod sysinfo;
 mod util;
 mod weather;
 mod whisper;
@@ -77,13 +78,13 @@ struct Args {
     #[arg(long)]
     whisper: Option<PathBuf>,
 
-    /// Experimental: FunctionGemma model folder, used to understand commands
-    /// the built-in rules don't. Off unless given here or in $TUXIE_ROUTER,
-    /// because the model is not yet reliable (see README).
+    /// Language model folder (model.gguf, a Qwen 3 model), used to understand
+    /// commands the built-in rules don't. Defaults to $TUXIE_ROUTER, then
+    /// ~/.local/share/tuxie/brain. Without one, unknown questions go to a web search.
     #[arg(long)]
     router: Option<PathBuf>,
 
-    /// Show which actions FunctionGemma picks for TEXT, then exit.
+    /// Show what the rules and the language model make of TEXT, then exit.
     #[arg(long, value_name = "TEXT")]
     route: Option<String>,
 
@@ -107,7 +108,7 @@ fn main() -> ExitCode {
     let args = Args::parse();
     if let Some(text) = &args.route {
         let Some(dir) = find_router(args.router.as_ref()) else {
-            eprintln!("No FunctionGemma model found (run ./setup.sh).");
+            eprintln!("No language model found (run ./setup.sh).");
             return ExitCode::FAILURE;
         };
         let mut router = match router::Router::load(&dir) {
@@ -117,16 +118,29 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        println!("rules: {:?}", commands::parse_all(text));
-        let started = std::time::Instant::now();
-        match router.generate(text) {
-            Ok(out) => {
-                println!("model ({} ms): {out}", started.elapsed().as_millis());
-                for call in router::parse_calls(&out) {
-                    println!("  {} -> {:?}", call.name, router::to_intent(&call));
+        // "-" reads one sentence per line from stdin (the model loads once).
+        let lines: Vec<String> = if text == "-" {
+            io::stdin().lines().map_while(Result::ok).collect()
+        } else {
+            vec![text.clone()]
+        };
+        for text in lines.iter().filter(|l| !l.trim().is_empty()) {
+            println!("{text}");
+            println!("  rules: {:?}", commands::parse_all(text));
+            let started = std::time::Instant::now();
+            match router.generate(text) {
+                Ok(out) => {
+                    println!(
+                        "  model ({} ms): {}",
+                        started.elapsed().as_millis(),
+                        out.replace('\n', " | ")
+                    );
+                    for call in router::parse_calls(&out) {
+                        println!("    {} -> {:?}", call.name, router::to_intent(&call, text));
+                    }
                 }
+                Err(e) => eprintln!("error: {e}"),
             }
-            Err(e) => eprintln!("error: {e}"),
         }
         return ExitCode::SUCCESS;
     }
@@ -160,14 +174,9 @@ fn main() -> ExitCode {
     }
 
     let mut assistant = Assistant::new(Speaker::new(args.mute, args.voice.clone()));
-    // Opt-in only: no default location.
-    let router_dir = args
-        .router
-        .clone()
-        .or_else(|| std::env::var_os("TUXIE_ROUTER").map(PathBuf::from));
-    let router = match router_dir {
+    let router = match find_router(args.router.as_ref()) {
         Some(dir) => {
-            println!("Loading FunctionGemma from {} ...", dir.display());
+            println!("Loading language model from {} ...", dir.display());
             match router::Router::load(&dir) {
                 Ok(r) => Some(r),
                 Err(e) => {
@@ -232,7 +241,7 @@ impl Conversation {
         Next::Done
     }
 
-    /// Rules first (fast, predictable); FunctionGemma only when they fail.
+    /// Rules first (fast, predictable); the language model only when they fail.
     fn understand(&mut self, text: &str) -> Vec<Intent> {
         let intents = commands::parse_all(text);
         if !matches!(intents.as_slice(), [Intent::Unknown(_)]) {
@@ -245,7 +254,7 @@ impl Conversation {
         let routed = router.route(text);
         if self.verbose {
             println!(
-                "  (FunctionGemma: {routed:?} in {} ms)",
+                "  (language model: {routed:?} in {} ms)",
                 started.elapsed().as_millis()
             );
         }
@@ -319,15 +328,20 @@ fn find_model(explicit: Option<&PathBuf>) -> Result<PathBuf, String> {
 }
 
 fn find_router(explicit: Option<&PathBuf>) -> Option<PathBuf> {
-    find_model_dir(explicit, "TUXIE_ROUTER", "functiongemma")
+    find_model_dir(explicit, "TUXIE_ROUTER", "brain", "model.gguf")
 }
 
 fn find_whisper(explicit: Option<&PathBuf>) -> Option<PathBuf> {
-    find_model_dir(explicit, "TUXIE_WHISPER", "whisper")
+    find_model_dir(explicit, "TUXIE_WHISPER", "whisper", "model.safetensors")
 }
 
-/// `explicit`, else $`env`, else ~/.local/share/tuxie/`name`: the first that has a model.
-fn find_model_dir(explicit: Option<&PathBuf>, env: &str, name: &str) -> Option<PathBuf> {
+/// `explicit`, else $`env`, else ~/.local/share/tuxie/`name`: the first containing `file`.
+fn find_model_dir(
+    explicit: Option<&PathBuf>,
+    env: &str,
+    name: &str,
+    file: &str,
+) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.clone());
     }
@@ -337,7 +351,7 @@ fn find_model_dir(explicit: Option<&PathBuf>, env: &str, name: &str) -> Option<P
     [env, home]
         .into_iter()
         .flatten()
-        .find(|p| p.join("model.safetensors").is_file())
+        .find(|p| p.join(file).is_file())
 }
 
 /// Finds the wake word in `text` and returns what was said after it.

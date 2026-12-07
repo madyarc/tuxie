@@ -94,6 +94,8 @@ pub enum Intent {
     WifiStatus,
     Bluetooth(bool),
     Battery,
+    /// Temperatures, load, memory, disk, uptime or fans.
+    SystemInfo(crate::sysinfo::Topic),
     /// Show (None) or change the power profile.
     PowerProfile(Option<Profile>),
     Lock,
@@ -575,14 +577,8 @@ pub fn parse(text: &str) -> Intent {
             return m;
         }
     }
-    // A question we can't answer ourselves: hand it to a web search.
-    const QUESTION_WORDS: &[&str] = &[
-        "what", "who", "where", "when", "why", "how", "which", "whose", "is", "are", "was", "were",
-        "does", "do", "did", "can", "could", "will", "would", "should",
-    ];
-    if words.len() >= 3 && QUESTION_WORDS.contains(&words[0]) {
-        return Intent::Search(s.clone());
-    }
+    // Anything else, open questions included, goes to the language model
+    // and then to a web search: see `Conversation::understand` in main.rs.
     Intent::Unknown(s)
 }
 
@@ -983,7 +979,7 @@ mod tests {
         );
         assert_eq!(
             parse("who is ada lovelace"),
-            Intent::Search("who is ada lovelace".into())
+            Intent::Unknown("who is ada lovelace".into())
         );
         assert_eq!(
             parse("play lofi beats on youtube"),
@@ -1126,7 +1122,7 @@ mod tests {
         );
         assert_eq!(
             parse("what is a black hole"),
-            Intent::Search("what is a black hole".into())
+            Intent::Unknown("what is a black hole".into())
         );
     }
 
@@ -1265,7 +1261,7 @@ mod tests {
         );
         assert_eq!(
             parse("when is the next train in philly"),
-            Intent::Search("when is the next train in philly".into())
+            Intent::Unknown("when is the next train in philly".into())
         );
         assert_eq!(
             parse_all("open spotify and play a song"),
